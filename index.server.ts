@@ -5,6 +5,6 @@ import { hostLayoutSettings } from "./shared/settings";
 
 export default function contribute(server: PluginServerContext): ReturnType<PluginServerContribution> {
   server.registerSettings(hostLayoutSettings);
-  server.handle(projectIconRpc, ({ projectId }) => readProjectIcon(projectId));
+  server.handle(projectIconRpc, ({ projectId, rasterizeSvg }) => readProjectIcon(projectId, rasterizeSvg ?? false));
   return () => {};
 }

@@ -16,9 +16,12 @@ On desktop, drag workspaces to reorder them or to move them between groups of th
 
 Requires Paseo 0.20.0 or later. There are no settings. After you enable the plugin, choose the Workstreams view in the sidebar.
 
+The iOS and Android apps cannot draw SVG project icons. If `rsvg-convert` (from librsvg) or `resvg` is installed on the daemon host, the plugin converts those icons to PNG for them. Without either tool, mobile shows a folder icon for SVG projects. The plugin does not install these tools.
+
 ## Data and permissions
 
 - A workspace's group is stored in its `workstreamGroup` metadata. Dismissing a workspace from Overnight sets its `overnightDismissed` metadata.
 - Group names and row order are stored on the host, so every app connected to it shows the same layout. Collapsed sections are stored on each device.
 - To show project icons, the daemon reads Paseo's project list and searches each registered project folder for an icon file, as the built-in sidebar does. The plugin reads these files and never writes them.
+- For mobile clients, the daemon may run `rsvg-convert` or `resvg` without a shell, with a 3-second timeout, on a temporary copy of an SVG project icon. The copy is deleted right after.
 - The plugin makes no network requests and sends nothing to agent providers.

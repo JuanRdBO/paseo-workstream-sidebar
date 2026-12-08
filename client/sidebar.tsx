@@ -497,14 +497,16 @@ function Project({
 function ProjectIcon({ project }: { project: PluginProjectSnapshot }) {
   const { s, view } = useCtx();
   const getIcon = useRpc(projectIconRpc);
+  // Native clients ask the daemon for a PNG; web draws the SVG itself.
+  const web = view.layout.platform === "web";
   const { data: icon } = useQuery({
-    queryKey: ["project-icon", project.ref.key, project.iconRevision],
-    queryFn: () => getIcon({ projectId: project.ref.id }),
+    queryKey: ["project-icon", project.ref.key, project.iconRevision, !web],
+    queryFn: () => getIcon({ projectId: project.ref.id, rasterizeSvg: !web }),
     staleTime: Infinity,
   });
   // Native Image decodes neither SVG nor ICO containers.
   const drawable =
-    icon && (view.layout.platform === "web" || !["image/svg+xml", "image/x-icon"].includes(icon.mimeType));
+    icon && (web || !["image/svg+xml", "image/x-icon"].includes(icon.mimeType));
   return drawable ? (
     <Image
       source={{ uri: `data:${icon.mimeType};base64,${icon.data}` }}

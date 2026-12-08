@@ -1,9 +1,10 @@
 /// <reference types="node" />
 // Port of Paseo 0.20.1 server/utils/project-icon.js and project-custom-icon.js, so every project
 // resolves to the same icon as the native sidebar. Keep in step with Paseo when it changes.
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { lstat, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { extname, join, sep } from "node:path";
 
 type Icon = { data: string; mimeType: string };
@@ -203,6 +204,54 @@ function customIcon(buffer: Buffer): Icon | null {
   return { data: buffer.toString("base64"), mimeType };
 }
 
+/**
+ * Native clients cannot draw SVG, so on request the daemon turns an SVG icon into a 64px PNG with
+ * the first system tool that works (`rsvg-convert` from librsvg, then `resvg`). Each tool runs without a shell, with a timeout, on a private
+ * temp copy. Results are cached by SVG hash. With no tool, the SVG comes back unchanged.
+ */
+const RASTER_SIZE = "64";
+const RASTER_TIMEOUT_MS = 3000;
+const RASTER_CACHE_LIMIT = 64;
+const rasterCache = new Map<string, Icon>();
+
+const run = (file: string, args: string[]) =>
+  new Promise<boolean>((resolve) =>
+    execFile(file, args, { timeout: RASTER_TIMEOUT_MS, windowsHide: true }, (error) => resolve(!error)),
+  );
+
+async function rasterizeSvg(svg: Buffer): Promise<Buffer | null> {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-icon-"));
+  try {
+    const input = join(dir, "icon.svg");
+    const output = join(dir, "icon.png");
+    await writeFile(input, svg);
+    // No qlmanage: it draws the SVG at its own tiny size on an opaque white square.
+    const attempts: [string, string[]][] = [
+      ["rsvg-convert", ["-w", RASTER_SIZE, "-h", RASTER_SIZE, "-f", "png", "-o", output, input]],
+      ["resvg", ["-w", RASTER_SIZE, "-h", RASTER_SIZE, input, output]],
+    ];
+    for (const [tool, args] of attempts) {
+      if (!(await run(tool, args))) continue;
+      const png = await readFile(output).catch(() => null);
+      if (png && sniff(png, true) === "image/png") return png;
+    }
+    return null;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function asPng(icon: Icon): Promise<Icon> {
+  const key = createHash("sha256").update(icon.data).digest("hex");
+  const cached = rasterCache.get(key);
+  if (cached) return cached;
+  const png = await rasterizeSvg(Buffer.from(icon.data, "base64")).catch(() => null);
+  const result = png ? { data: png.toString("base64"), mimeType: "image/png" } : icon;
+  if (rasterCache.size >= RASTER_CACHE_LIMIT) rasterCache.delete(rasterCache.keys().next().value!);
+  rasterCache.set(key, result);
+  return result;
+}
+
 type ProjectRecord = { projectId: string; rootPath: string; customIconRevision?: string | null };
 
 /**
@@ -210,7 +259,12 @@ type ProjectRecord = { projectId: string; rootPath: string; customIconRevision?:
  * a filesystem path. Unknown projects get no icon. Like Paseo, a custom revision means the custom
  * file or nothing; otherwise the icon is searched for under the registered root.
  */
-export async function readProjectIcon(projectId: string): Promise<Icon | null> {
+export async function readProjectIcon(projectId: string, rasterize = false): Promise<Icon | null> {
+  const icon = await resolveProjectIcon(projectId);
+  return rasterize && icon?.mimeType === "image/svg+xml" ? asPng(icon) : icon;
+}
+
+async function resolveProjectIcon(projectId: string): Promise<Icon | null> {
   const home = process.env.PASEO_HOME ?? join(homedir(), ".paseo");
   const projects: ProjectRecord[] = await readFile(join(home, "projects", "projects.json"), "utf8")
     .then((text) => JSON.parse(text))

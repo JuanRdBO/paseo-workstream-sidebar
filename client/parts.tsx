@@ -210,14 +210,17 @@ export function Collapsible({ open, children }: { open: boolean; children: React
 function Dot({ indicator }: { indicator: WorkspaceIndicator }) {
   const { s, view, pulse } = useCtx();
   const colors = view.theme.colors;
+  // Paseo's own sidebar dot colors; `accent` is white on some themes, such as Zinc.
   const color =
     indicator === "needs_input"
       ? colors.statusWarning
       : indicator === "failed"
         ? colors.statusDanger
-        : indicator === "done"
-          ? colors.foregroundMuted
-          : colors.accent;
+        : indicator === "attention"
+          ? colors.statusSuccess
+          : indicator === "done"
+            ? colors.foregroundMuted
+            : s.runningColor;
   return (
     <Animated.View
       style={[
@@ -582,6 +585,8 @@ function isDark(color: string): boolean {
  */
 export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch = false) {
   const dark = isDark(c.surface0);
+  // Paseo's statusDotRunning blue, which stays blue whatever the theme's accent is.
+  const runningColor = dark ? "#5caaf6" : "#268ae0";
   const sheet = StyleSheet.create({
     root: { flex: 1 },
     content: { paddingTop: 8, paddingBottom: 16 },
@@ -654,7 +659,7 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
       ? { width: 7, height: 7, borderRadius: 3.5, marginHorizontal: 3 }
       : { width: 6, height: 6, borderRadius: 3, marginHorizontal: 3 },
     dotIdle: { opacity: 0.45 },
-    timeLive: { color: c.accent, opacity: 1 },
+    timeLive: { color: runningColor, opacity: 1 },
     pinTilt: { transform: [{ rotate: "45deg" }] },
     dragging: { opacity: 0.4 },
     line: { pointerEvents: "none", position: "absolute", left: 6, right: 6, height: 2, borderRadius: 1, backgroundColor: c.accent },
@@ -719,5 +724,5 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
     menuText: { color: c.foreground, opacity: 0.9, fontSize: touch ? 15 : 13 },
     menuDanger: { color: c.statusDanger },
   });
-  return Object.assign(sheet, { iconSize: touch ? 16 : 14, chevronSize: touch ? 12 : 10, menuItemHeight: touch ? 44 : 28 });
+  return Object.assign(sheet, { runningColor, iconSize: touch ? 16 : 14, chevronSize: touch ? 12 : 10, menuItemHeight: touch ? 44 : 28 });
 }

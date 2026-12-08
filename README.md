@@ -55,6 +55,8 @@ Dismissing it sets `overnightDismissed: true` in its metadata, which keeps it ou
 - Collapsed sections: per-device plugin settings.
 - Project icons: read-only lookup of Paseo's `projects/projects.json` and the registered project folders. The client only sends a project ID; the daemon resolves the folder.
 
+Mobile apps cannot draw SVG, so for them the daemon converts SVG project icons to 64px PNG with `rsvg-convert` or `resvg` if one is on its PATH (`brew install librsvg`). It runs the tool without a shell, with a 3-second timeout, on a temporary copy, and caches the result in memory. Without either tool, mobile shows a folder icon.
+
 No network requests.
 
 ## Development
