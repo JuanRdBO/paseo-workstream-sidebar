@@ -449,23 +449,31 @@ function Project({
   return (
     <View style={divider && s.projectSection}>
       {divider ? <View style={s.divider} /> : null}
-      <Pressable
-        ref={ref}
-        accessibilityRole="button"
-        accessibilityLabel={`Toggle ${project.displayName}`}
-        onPress={() => c.toggle(`project:${key}`)}
-        onLongPress={
-          view.layout.platform === "web" ? undefined : () => c.openMenu(null, c.projectMenu(projectRef))
-        }
-        {...hoverProps}
-        style={s.project}
-      >
-        <ProjectIcon project={project} />
-        <Text numberOfLines={1} style={[s.projectText, hovered && s.projectTextHovered]}>
-          {project.displayName}
-        </Text>
-        <Chevron collapsed={collapsed} hovered={hovered} faint />
-      </Pressable>
+      {/* The + is a sibling of the toggle, so pressing it never collapses the project. */}
+      <View style={s.projectHeader}>
+        <Pressable
+          ref={ref}
+          accessibilityRole="button"
+          accessibilityLabel={`Toggle ${project.displayName}`}
+          onPress={() => c.toggle(`project:${key}`)}
+          onLongPress={
+            view.layout.platform === "web" ? undefined : () => c.openMenu(null, c.projectMenu(projectRef))
+          }
+          {...hoverProps}
+          style={[s.project, s.projectToggle]}
+        >
+          <ProjectIcon project={project} />
+          <Text numberOfLines={1} style={[s.projectText, hovered && s.projectTextHovered]}>
+            {project.displayName}
+          </Text>
+          <Chevron collapsed={collapsed} hovered={hovered} faint />
+        </Pressable>
+        <NewWorkspaceButton
+          name={project.displayName}
+          headerHovered={hovered}
+          onPress={() => view.navigation.openProject(projectRef)}
+        />
+      </View>
       <Collapsible open={!collapsed}>
         <View>
           {groups.map((group, i) => (
@@ -496,6 +504,41 @@ function Project({
         </View>
       </Collapsible>
     </View>
+  );
+}
+
+/**
+ * Paseo's per-project "New workspace" +. Desktop hides it until the header is hovered, like
+ * Paseo's own sidebar; touch shows it at all times in a 36px target.
+ */
+function NewWorkspaceButton({
+  name,
+  headerHovered,
+  onPress,
+}: {
+  name: string;
+  headerHovered: boolean;
+  onPress(): void;
+}) {
+  const c = useCtx();
+  const { s, view } = c;
+  const { hovered, hoverProps } = useHover(c.drag !== null || c.menuOpen);
+  const touch = view.layout.platform !== "web";
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`New workspace in ${name}`}
+      onPress={onPress}
+      {...hoverProps}
+      style={({ pressed }) => [
+        s.plus,
+        touch
+          ? pressed && s.plusActive
+          : [!headerHovered && !hovered && s.plusHidden, (hovered || pressed) && s.plusActive],
+      ]}
+    >
+      <Icon name="Plus" size={s.plusIconSize} color={view.theme.colors.foreground} />
+    </Pressable>
   );
 }
 

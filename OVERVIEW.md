@@ -4,7 +4,7 @@ Workstream Sidebar adds a sidebar view that sorts your workspaces into a tree: P
 
 - **Pinned** lists every pinned workspace, whatever its project or group.
 - **Overnight** lists workspaces whose metadata has `group: "overnight"`, or that have open agents labelled `supervisorRun`. The header shows how many of those agents are running. A workspace leaves Overnight when you dismiss it.
-- **Projects** show the same icon as the built-in sidebar, then your named groups, then ungrouped workspaces.
+- **Projects** show the same icon as the built-in sidebar, then your named groups, then ungrouped workspaces. The **+** on a project header starts a new workspace in that project.
 
 Right-click a workspace, group or project for its actions; on touch devices, long-press. Workspaces can be pinned, renamed, archived and moved between groups. Groups can be created, renamed and deleted. Projects can be collapsed.
 

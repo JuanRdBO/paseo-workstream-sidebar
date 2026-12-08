@@ -18,6 +18,7 @@ Then pick the **Workstreams** view in the Paseo sidebar. Requires Paseo 0.20.0 o
 - **Overnight** collects long-running work (see below) and shows how many agents are still running.
 - **Project groups**: make named groups inside a project and file workspaces into them.
 - **Project icons** match the built-in sidebar, including custom icons.
+- **New workspace**: the **+** on each project header starts a new workspace in that project. On desktop it shows when you hover the header.
 - **Collapsible sections**, remembered per device.
 - **Synced layout**: groups and order follow you across desktop and mobile apps on the same host.
 - **Touch-sized** rows, headers and menus on iOS and Android.

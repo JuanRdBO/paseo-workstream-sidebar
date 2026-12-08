@@ -604,6 +604,14 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
       height: touch ? 40 : 32,
       paddingHorizontal: 18,
     },
+    projectHeader: { flexDirection: "row", alignItems: "center", paddingRight: touch ? 8 : 13 },
+    projectToggle: { flex: 1, minWidth: 0, paddingRight: 6 },
+    // Per-project "New workspace" button: 22px hover fill on desktop, 36px touch target on mobile.
+    plus: touch
+      ? { width: 36, height: 36, borderRadius: 8, alignItems: "center", justifyContent: "center", opacity: 0.55 }
+      : { cursor: "pointer", width: 22, height: 22, borderRadius: 6, alignItems: "center", justifyContent: "center", opacity: 0.4 },
+    plusHidden: { opacity: 0 },
+    plusActive: { opacity: 0.95, backgroundColor: dark ? "rgba(255,255,255,0.08)" : c.surface2 },
     projectSection: { marginTop: 8, paddingTop: 12 },
     projectText: { flexShrink: 1, color: c.foreground, opacity: 0.94, fontSize: touch ? 15 : 14, fontWeight: "600" },
     projectTextHovered: { opacity: 1 },
@@ -728,5 +736,5 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
     menuText: { color: c.foreground, opacity: 0.9, fontSize: touch ? 15 : 13 },
     menuDanger: { color: c.statusDanger },
   });
-  return Object.assign(sheet, { runningColor, iconSize: touch ? 16 : 14, chevronSize: touch ? 12 : 10, menuItemHeight: touch ? 44 : 28 });
+  return Object.assign(sheet, { runningColor, iconSize: touch ? 16 : 14, chevronSize: touch ? 12 : 10, plusIconSize: touch ? 18 : 15, menuItemHeight: touch ? 44 : 28 });
 }

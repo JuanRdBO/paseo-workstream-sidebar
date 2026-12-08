@@ -1,6 +1,6 @@
 {
   "name": "workstream-sidebar",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Paseo sidebar view that groups workspaces into Pinned, Overnight and per-project groups with drag reordering.",
   "license": "MIT",
   "repository": {
