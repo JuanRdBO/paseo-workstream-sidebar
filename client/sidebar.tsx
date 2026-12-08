@@ -15,18 +15,20 @@ import {
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import type { PluginProjectSnapshot, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
-import { projectIconRpc } from "../shared/rpc";
+import { projectIconRpc, workspaceGitRpc } from "../shared/rpc";
 import { deviceLayoutSettings, hostLayoutSettings, type HostLayout, type Layout } from "../shared/settings";
 import {
   Section,
   Chevron,
   Collapsible,
+  ConfirmArchive,
   Ctx,
   InlineInput,
   Menu,
   makeStyles,
   useCtx,
   useHover,
+  type ArchiveRisk,
   type Drag,
   type Editing,
   type MenuItem,
@@ -210,6 +212,52 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     void promise.catch((error: unknown) =>
       toast.error(error instanceof Error ? error.message : String(error)),
     );
+  // Archive at once when clean; confirm first when there are uncommitted files or unmerged commits.
+  const getGitStatus = useRpc(workspaceGitRpc);
+  // Keys being checked or archived; a second click on the same workspace does nothing.
+  const busy = useRef(new Set<string>());
+  const [confirm, setConfirm] = useState<ArchiveRisk | null>(null);
+  const [archiving, setArchiving] = useState(false);
+  const archiveNow = (w: PluginWorkspaceSnapshot) =>
+    paseo.workspaces
+      .ref(w.ref)
+      .archive()
+      .catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
+  const requestArchive = async (w: PluginWorkspaceSnapshot) => {
+    const key = w.ref.key;
+    if (busy.current.has(key)) return;
+    busy.current.add(key);
+    try {
+      const base = { w, dirtyCount: 0, aheadCount: 0, branch: null, baseBranch: null, isWorktree: w.kind === "worktree" };
+      let risk: ArchiveRisk;
+      try {
+        const status = await getGitStatus({ workspaceId: w.id });
+        // Null: this host doesn't have the workspace (another host). The daemon's diff stat decides.
+        const diff = (w.diffStat?.additions ?? 0) + (w.diffStat?.deletions ?? 0) > 0 ? w.diffStat : null;
+        risk = status ? { w, ...status, diff: null, unknown: false } : { ...base, diff, unknown: false };
+      } catch {
+        // The check failed (git timed out, say): ask rather than archive blind.
+        risk = { ...base, diff: null, unknown: true };
+      }
+      if (risk.unknown || risk.dirtyCount > 0 || risk.aheadCount > 0 || risk.diff) setConfirm(risk);
+      else await archiveNow(w);
+    } finally {
+      busy.current.delete(key);
+    }
+  };
+  const confirmArchive = async () => {
+    const w = confirm?.w;
+    if (!w || busy.current.has(w.ref.key)) return;
+    busy.current.add(w.ref.key);
+    setArchiving(true);
+    try {
+      await archiveNow(w);
+    } finally {
+      busy.current.delete(w.ref.key);
+      setArchiving(false);
+      setConfirm(null);
+    }
+  };
   const setGroup = (ref: WorkspaceRef, bucket: string) =>
     act(
       paseo.workspaces
@@ -274,7 +322,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       const ws = paseo.workspaces.ref(w.ref);
       const pin = { label: w.pinnedAt ? "Unpin" : "Pin", onPress: () => act(ws.setPinned(!w.pinnedAt)) };
       const rename = { label: "Rename", onPress: () => setEditing({ kind: "row", key: w.ref.key }) };
-      const archive = { label: "Archive", danger: true, onPress: () => ctx.archive(w) };
+      const archive = { label: "Archive", danger: true, onPress: () => requestArchive(w) };
       if (bucket === "overnight")
         return [
           pin,
@@ -311,7 +359,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       },
     ],
     rename: (w, title) => act(paseo.workspaces.ref(w.ref).setTitle(title)),
-    archive: (w) => act(paseo.workspaces.ref(w.ref).archive()),
+    requestArchive: (w) => requestArchive(w),
     renameGroup: (project, id, name) =>
       setGroups(project, (groups) => groups.map((group) => (group.id === id ? { ...group, name } : group))),
     addGroup: (project, name) =>
@@ -421,6 +469,12 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         ))}
       </ScrollView>
       <Menu menu={menu} setMenu={setMenu} />
+      <ConfirmArchive
+        risk={confirm}
+        archiving={archiving}
+        onCancel={() => setConfirm(null)}
+        onConfirm={() => void confirmArchive()}
+      />
     </Ctx.Provider>
   );
 }

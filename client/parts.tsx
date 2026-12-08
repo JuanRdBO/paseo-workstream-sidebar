@@ -63,13 +63,82 @@ export interface SidebarCtx {
   groupMenu(project: string, id: string): MenuItem[];
   projectMenu(ref: ProjectRef): MenuItem[];
   rename(w: PluginWorkspaceSnapshot, title: string): void;
-  archive(w: PluginWorkspaceSnapshot): void;
+  requestArchive(w: PluginWorkspaceSnapshot): void;
   renameGroup(project: string, id: string, name: string): void;
   addGroup(project: string, name: string): void;
   dragStart(drag: Drag): void;
   dragOver(over: Over): boolean;
   drop(): boolean;
   dragEnd(): void;
+}
+
+/** What the archive confirmation shows; `diff` is the fallback when git could not be read. */
+export interface ArchiveRisk {
+  w: PluginWorkspaceSnapshot;
+  dirtyCount: number;
+  aheadCount: number;
+  branch: string | null;
+  baseBranch: string | null;
+  isWorktree: boolean;
+  diff: { additions: number; deletions: number } | null;
+  /** The git check failed, so nothing is known. */
+  unknown: boolean;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+export function archiveMessage(r: ArchiveRisk): string {
+  if (r.unknown) return "Couldn't check for uncommitted or unmerged code.";
+  const parts: string[] = [];
+  if (r.dirtyCount > 0) parts.push(plural(r.dirtyCount, "uncommitted file"));
+  else if (r.diff) parts.push(`uncommitted changes (+${r.diff.additions} −${r.diff.deletions})`);
+  if (r.aheadCount > 0) parts.push(plural(r.aheadCount, "unmerged commit"));
+  const text = parts.join(" and ");
+  const on = r.branch ? ` on ${r.branch}` : "";
+  const vs = r.aheadCount > 0 && r.baseBranch ? ` (vs ${r.baseBranch})` : "";
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}${on}${vs}.`;
+}
+
+/** Centered confirm. Escape (onRequestClose) and the backdrop cancel. */
+export function ConfirmArchive({
+  risk,
+  archiving,
+  onCancel,
+  onConfirm,
+}: {
+  risk: ArchiveRisk | null;
+  archiving: boolean;
+  onCancel(): void;
+  onConfirm(): void;
+}) {
+  const { s } = useCtx();
+  if (!risk) return null;
+  const title = risk.w.title ?? risk.w.name;
+  return (
+    <Modal transparent visible animationType="none" onRequestClose={onCancel}>
+      <Pressable accessibilityLabel="Cancel archive" style={[s.backdrop, s.backdropCenter, s.dim]} onPress={onCancel}>
+        <Pressable accessibilityRole="alert" style={s.dialog}>
+          <Text style={s.dialogTitle}>{`Archive "${title}"?`}</Text>
+          <Text style={s.dialogBody}>{archiveMessage(risk)}</Text>
+          {risk.isWorktree ? <Text style={s.dialogNote}>Archiving a worktree deletes its local copy.</Text> : null}
+          <View style={s.dialogButtons}>
+            <Pressable accessibilityRole="button" onPress={onCancel} style={({ pressed }) => [s.button, s.buttonCancel, pressed && s.buttonPressed]}>
+              <Text style={s.buttonCancelText}>Cancel</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: archiving }}
+              disabled={archiving}
+              onPress={onConfirm}
+              style={({ pressed }) => [s.button, s.buttonDanger, (pressed || archiving) && s.buttonPressed]}
+            >
+              <Text style={s.buttonDangerText}>Archive anyway</Text>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Pressable>
+    </Modal>
+  );
 }
 
 export const Ctx = createContext<SidebarCtx | null>(null);
@@ -366,7 +435,7 @@ function RowBody({ w, bucket, project, agents, indent }: RowProps & { w: PluginW
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Archive workspace"
-          onPress={() => c.archive(w)}
+          onPress={() => c.requestArchive(w)}
           style={({ hovered: on, pressed }: { hovered?: boolean; pressed: boolean }) => [
             s.archive,
             (on || pressed) && s.archiveActive,
@@ -747,6 +816,35 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
     },
     backdrop: { flex: 1 },
     backdropCenter: { justifyContent: "center", alignItems: "center", padding: 24 },
+    dim: { backgroundColor: "rgba(0,0,0,0.45)" },
+    dialog: {
+      width: "100%",
+      maxWidth: 380,
+      padding: touch ? 20 : 18,
+      gap: 8,
+      backgroundColor: c.surface2,
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: 12,
+      ...menuShadow,
+    },
+    dialogTitle: { color: c.foreground, fontSize: touch ? 17 : 15, fontWeight: "600" },
+    dialogBody: { color: c.foreground, opacity: 0.85, fontSize: touch ? 15 : 13.5, lineHeight: touch ? 21 : 19 },
+    dialogNote: { color: c.foregroundMuted, fontSize: touch ? 13.5 : 12.5 },
+    dialogButtons: { flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 10 },
+    button: {
+      cursor: "pointer",
+      height: touch ? 44 : 30,
+      paddingHorizontal: touch ? 18 : 12,
+      borderRadius: touch ? 8 : 6,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    buttonCancel: { borderWidth: 1, borderColor: c.border },
+    buttonDanger: { backgroundColor: c.statusDanger },
+    buttonPressed: { opacity: 0.8 },
+    buttonCancelText: { color: c.foreground, fontSize: touch ? 15 : 13, fontWeight: "500" },
+    buttonDangerText: { color: "#ffffff", fontSize: touch ? 15 : 13, fontWeight: "600" },
     sheet: { width: "100%", maxWidth: 320 },
     menu: {
       maxHeight: MENU_MAX_HEIGHT,
