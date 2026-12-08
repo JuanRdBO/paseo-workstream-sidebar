@@ -505,7 +505,7 @@ export function Menu({
   menu: MenuState | null;
   setMenu(menu: MenuState | null): void;
 }) {
-  const { s } = useCtx();
+  const { s, view } = useCtx();
   const { width, height } = useWindowDimensions();
   if (!menu) return null;
   const close = () => setMenu(null);
@@ -527,7 +527,11 @@ export function Menu({
         onPress={close}
       >
         <Pressable style={[s.menu, place]}>
-          <ScrollView bounces={false} alwaysBounceVertical={false} overScrollMode="never">
+          <ScrollView
+            bounces={false} alwaysBounceVertical={false} overScrollMode="never"
+            showsVerticalScrollIndicator={view.layout.platform === "web"}
+            showsHorizontalScrollIndicator={false}
+          >
             {menu.items.map((item, i) => (
               <MenuRow
                 key={i}
