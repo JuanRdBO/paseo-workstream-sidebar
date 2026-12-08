@@ -4,6 +4,7 @@
   "description": "Your own workspace groups per project, exact-spot drag and drop, and a clean, minimal tree.",
   "icon": "media/icon.png",
   "media": [
+    "media/demo.mp4",
     "media/sidebar-preview.png"
   ],
   "requirements": {

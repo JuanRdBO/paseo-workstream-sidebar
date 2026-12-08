@@ -4,6 +4,8 @@ A minimal [Paseo](https://paseo.sh) sidebar that lets you sort each project's wo
 
 ![Workstream Sidebar](media/sidebar-preview.png)
 
+[Watch the 13-second demo](https://github.com/JuanRdBO/paseo-workstream-sidebar/raw/main/media/demo.mp4)
+
 ## Install
 
 ```bash
