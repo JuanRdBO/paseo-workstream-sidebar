@@ -1,16 +1,19 @@
-Workstream Sidebar adds a sidebar view that sorts your workspaces into a tree: Pinned, Overnight, then each project with its own named groups and its ungrouped workspaces.
+Workstream Sidebar is a minimal sidebar view that lets you sort each project's workspaces into your own groups, and put every workspace exactly where you drag it.
 
-## How it works
+## Why use it
 
-- **Pinned** lists every pinned workspace, whatever its project or group.
-- **Overnight** lists workspaces whose metadata has `group: "overnight"`, or that have open agents labelled `supervisorRun`. The header shows how many of those agents are running. A workspace leaves Overnight when you dismiss it.
-- **Projects** show the same icon as the built-in sidebar, then your named groups, then ungrouped workspaces. The **+** on a project header starts a new workspace in that project.
+- **Your own groups.** Make named groups inside any project, like `frontend`, `api` or `archive`, and file workspaces into them. Collapse a group to hide it.
+- **Drag and drop.** On desktop, drag a workspace to the exact spot you want, or onto another group of the same project. Drag group headers to reorder groups.
+- **Minimal design.** A clean indented tree: no boxes, hairlines only between projects, quiet timestamps, and status dots in Paseo's own colors.
 
-Right-click a workspace, group or project for its actions; on touch devices, long-press. Workspaces can be pinned, renamed, archived and moved between groups. On desktop, hovering a workspace shows an archive button. If a workspace has uncommitted files or unmerged commits, archiving asks you to confirm first. Groups can be created, renamed and deleted. Projects can be collapsed.
+## Also included
 
-On iOS and Android, rows and menus use larger touch targets.
-
-On desktop, drag workspaces to reorder them or to move them between groups of the same project, and drag group headers to reorder groups.
+- **Pinned** keeps pinned workspaces at the top, whatever their project or group.
+- Right-click a workspace, group or project for its actions; on touch devices, long-press. Workspaces can be pinned, renamed, archived and moved between groups. Groups can be created, renamed and deleted.
+- Groups and order follow you across desktop and mobile apps on the same host. Collapsed sections stay per device.
+- Projects show the same icon as the built-in sidebar. The **+** on a project header starts a new workspace in that project.
+- On desktop, hovering a workspace shows an archive button. If a workspace has uncommitted files or unmerged commits, archiving asks you to confirm first.
+- On iOS and Android, rows and menus use larger touch targets.
 
 ## Setup
 
@@ -20,7 +23,7 @@ The iOS and Android apps cannot draw SVG project icons. If `rsvg-convert` (from 
 
 ## Data and permissions
 
-- A workspace's group is stored in its `workstreamGroup` metadata. Dismissing a workspace from Overnight sets its `overnightDismissed` metadata.
+- A workspace's group is stored in its `workstreamGroup` metadata.
 - Group names and row order are stored on the host, so every app connected to it shows the same layout. Collapsed sections are stored on each device.
 - To show project icons, the daemon reads Paseo's project list and searches each registered project folder for an icon file, as the built-in sidebar does. The plugin reads these files and never writes them.
 - For mobile clients, the daemon may run `rsvg-convert` or `resvg` without a shell, with a 3-second timeout, on a temporary copy of an SVG project icon. The copy is deleted right after.

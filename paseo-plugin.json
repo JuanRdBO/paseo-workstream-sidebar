@@ -1,7 +1,8 @@
 {
   "id": "workstream-sidebar",
   "name": "Workstream Sidebar",
-  "description": "Groups workspaces into Pinned, Overnight and per-project groups, with drag reordering.",
+  "description": "Your own workspace groups per project, exact-spot drag and drop, and a clean, minimal tree.",
+  "icon": "media/icon.png",
   "media": [
     "media/sidebar-preview.png"
   ],
