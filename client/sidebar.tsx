@@ -1,0 +1,517 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Animated, Image, Platform, Pressable, Text, View } from "react-native";
+import { useQuery } from "@tanstack/react-query";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import {
+  useAgents,
+  usePaseo,
+  useProject,
+  useProjects,
+  useRpc,
+  useSettings,
+  useWorkspaces,
+  type PluginSidebarViewProps,
+  type ProjectRef,
+  type WorkspaceRef,
+} from "@getpaseo/plugin/client";
+import type { PluginProjectSnapshot, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
+import { projectIconRpc } from "../shared/rpc";
+import { deviceLayoutSettings, hostLayoutSettings, type HostLayout, type Layout } from "../shared/settings";
+import {
+  Section,
+  Chevron,
+  Collapsible,
+  Ctx,
+  InlineInput,
+  Menu,
+  makeStyles,
+  useCtx,
+  useHover,
+  type Drag,
+  type Editing,
+  type MenuItem,
+  type MenuState,
+  type Over,
+  type SidebarCtx,
+} from "./parts";
+import { useWeb } from "./web";
+
+// Buckets: "pinned", "overnight", "group:<id>", "loose:<projectKey>" (ungrouped).
+const EMPTY_HOST: HostLayout = { groupsByProject: {}, rowOrderByBucket: {} };
+const isEmpty = (record: object | undefined) => !record || Object.keys(record).length === 0;
+const sameList = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((item, i) => item === b[i]);
+
+/**
+ * Optimistic settings: edits stack on `pending`; one save runs at a time against the latest
+ * revision. `update` changes return their input unchanged to skip a save.
+ */
+function useStored<T extends object>(settings: {
+  status: string;
+  values?: T;
+  revision?: string;
+  save(values: T, revision: string): Promise<boolean>;
+}) {
+  const stored = settings.status === "ready" ? (settings.values ?? null) : null;
+  const revision = settings.status === "ready" ? (settings.revision ?? null) : null;
+  const [pending, setPending] = useState<T | null>(null);
+  const saving = useRef(false);
+  useEffect(() => {
+    if (!pending || saving.current || revision === null) return;
+    saving.current = true;
+    void settings.save(pending, revision).then((ok) => {
+      saving.current = false;
+      setPending((current) => (ok && current && current !== pending ? { ...current } : null));
+    });
+  }, [pending, revision]);
+  const update = (change: (values: T) => T) => {
+    if (stored)
+      setPending((current) => {
+        const base = current ?? stored;
+        const next = change(base);
+        return next === base ? current : next;
+      });
+  };
+  return { stored, values: pending ?? stored, update };
+}
+const recency = (w: PluginWorkspaceSnapshot) => Date.parse(w.lastPromptAt ?? w.createdAt ?? "") || 0;
+
+/** Rows not yet placed by hand come first (newest first), then the saved order. */
+function ordered(items: readonly WorkspaceRef[], order: readonly string[] = []) {
+  const pos = new Map(order.map((key, i) => [key, i]));
+  return [
+    ...items.filter((item) => !pos.has(item.key)),
+    ...items
+      .filter((item) => pos.has(item.key))
+      .sort((a, b) => (pos.get(a.key) ?? 0) - (pos.get(b.key) ?? 0)),
+  ];
+}
+
+export function WorkstreamSidebar(view: PluginSidebarViewProps) {
+  const paseo = usePaseo();
+  const toast = useToast();
+  // Groups and order sync through the host; collapsed sections stay on this device.
+  const hostSettings = useSettings(hostLayoutSettings);
+  const deviceSettings = useSettings(deviceLayoutSettings);
+  const host = useStored(hostSettings);
+  const device = useStored(deviceSettings);
+  const shared = host.values ?? EMPTY_HOST;
+  const layout: Layout = { ...shared, collapsed: device.values?.collapsed ?? [] };
+  const update = (change: (layout: Layout) => Layout) => {
+    host.update((h) => {
+      const next = change({ ...h, collapsed: layout.collapsed });
+      return next.groupsByProject === h.groupsByProject && next.rowOrderByBucket === h.rowOrderByBucket
+        ? h
+        : { groupsByProject: next.groupsByProject, rowOrderByBucket: next.rowOrderByBucket };
+    });
+    device.update((d) => {
+      const next = change({ ...shared, collapsed: d.collapsed });
+      return sameList(next.collapsed, d.collapsed) ? d : { ...d, collapsed: next.collapsed };
+    });
+  };
+
+  // One-time move of groups and order saved per device before 1.0. Copy them only into an empty
+  // host layout, then drop them from this device once the host holds a layout.
+  useEffect(() => {
+    const h = host.stored;
+    const d = device.stored;
+    if (!h || !d || (d.groupsByProject === undefined && d.rowOrderByBucket === undefined)) return;
+    const legacy = !isEmpty(d.groupsByProject) || !isEmpty(d.rowOrderByBucket);
+    if (legacy && isEmpty(h.groupsByProject) && isEmpty(h.rowOrderByBucket))
+      host.update(() => ({ groupsByProject: d.groupsByProject ?? {}, rowOrderByBucket: d.rowOrderByBucket ?? {} }));
+    else device.update(({ collapsed }) => ({ collapsed }));
+  }, [host.stored, device.stored]);
+  const settings = [hostSettings, deviceSettings].find(
+    (doc) => doc.status === "error" || doc.status === "invalid" || doc.saveError,
+  );
+
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [over, setOver] = useState<Over | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  const overRef = useRef<Over | null>(null);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const [pulse] = useState(() => new Animated.Value(1));
+  useEffect(() => {
+    const useNativeDriver = Platform.OS !== "web";
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 0.35, duration: 900, useNativeDriver }),
+        Animated.timing(pulse, { toValue: 1, duration: 900, useNativeDriver }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  const touch = view.layout.platform !== "web";
+  const s = useMemo(() => makeStyles(view.theme.colors, touch), [view.theme, touch]);
+
+  const groupProject = new Map(
+    Object.entries(layout.groupsByProject).flatMap(([project, groups]) =>
+      groups.map((group) => [group.id, project] as const),
+    ),
+  );
+  const projectOf = (bucket: string) =>
+    bucket.startsWith("loose:")
+      ? bucket.slice(6)
+      : bucket.startsWith("group:")
+        ? (groupProject.get(bucket.slice(6)) ?? null)
+        : null;
+
+  // Live supervisor agents per workspace, plus "running:<workspace>" for the running ones.
+  const supervised = useAgents({
+    where: (agent) => agent.status !== "closed" && Boolean(agent.labels.supervisorRun),
+    groupBy: (agent) =>
+      agent.status === "running"
+        ? [agent.workspace.key, `running:${agent.workspace.key}`]
+        : agent.workspace.key,
+  });
+  const agentCounts = new Map(supervised.map((group) => [group.key, group.items.length]));
+
+  // Each workspace lands in one bucket; "meta:<groupId>" also lists every holder of a group id.
+  const buckets = useWorkspaces({
+    where: (w) => !w.archivingAt && !w.background,
+    orderBy: (a, b) => recency(b) - recency(a),
+    groupBy: (w) => {
+      const group = typeof w.metadata.workstreamGroup === "string" ? w.metadata.workstreamGroup : null;
+      const overnight =
+        w.metadata.overnightDismissed !== true &&
+        (w.metadata.group === "overnight" || agentCounts.has(w.ref.key));
+      const bucket = w.pinnedAt
+        ? "pinned"
+        : overnight
+          ? "overnight"
+          : group && groupProject.get(group) === w.project.key
+            ? `group:${group}`
+            : `loose:${w.project.key}`;
+      return group ? [bucket, `meta:${group}`] : bucket;
+    },
+  });
+  const lists = useMemo(
+    () =>
+      new Map(
+        buckets.map((group) => [
+          group.key,
+          group.key.startsWith("meta:")
+            ? group.items
+            : ordered(group.items, layout.rowOrderByBucket[group.key]),
+        ]),
+      ),
+    [buckets, layout.rowOrderByBucket],
+  );
+  const projects = useProjects({ orderBy: "displayName" });
+
+  const act = (promise: Promise<unknown>) =>
+    void promise.catch((error: unknown) =>
+      toast.error(error instanceof Error ? error.message : String(error)),
+    );
+  const setGroup = (ref: WorkspaceRef, bucket: string) =>
+    act(
+      paseo.workspaces
+        .ref(ref)
+        .setMetadata({ workstreamGroup: bucket.startsWith("group:") ? bucket.slice(6) : null }),
+    );
+  const place = (bucket: string, keys: string[]) =>
+    update((l) => ({
+      ...l,
+      rowOrderByBucket: { ...l.rowOrderByBucket, [bucket]: keys },
+      collapsed: l.collapsed.filter((key) => key !== bucket),
+    }));
+  const keysOf = (bucket: string, without: string) =>
+    (lists.get(bucket) ?? []).map((item) => item.key).filter((key) => key !== without);
+  const moveTo = (ref: WorkspaceRef, bucket: string) => {
+    setGroup(ref, bucket);
+    place(bucket, [...keysOf(bucket, ref.key), ref.key]);
+  };
+  const toggle = (key: string) =>
+    update((l) => ({
+      ...l,
+      collapsed: l.collapsed.includes(key)
+        ? l.collapsed.filter((item) => item !== key)
+        : [...l.collapsed, key],
+    }));
+  const newGroup = (project: string) => {
+    setEditing({ kind: "new", project });
+    update((l) => ({ ...l, collapsed: l.collapsed.filter((key) => key !== `project:${project}`) }));
+  };
+  const setGroups = (project: string, change: (groups: Layout["groupsByProject"][string]) => Layout["groupsByProject"][string]) =>
+    update((l) => ({
+      ...l,
+      groupsByProject: { ...l.groupsByProject, [project]: change(l.groupsByProject[project] ?? []) },
+    }));
+  const deleteGroup = (project: string, id: string) => {
+    setGroups(project, (groups) => groups.filter((group) => group.id !== id));
+    for (const ref of lists.get(`meta:${id}`) ?? [])
+      act(paseo.workspaces.ref(ref).setMetadata({ workstreamGroup: null }));
+  };
+
+  const endDrag = () => {
+    dragRef.current = null;
+    overRef.current = null;
+    setDrag(null);
+    setOver(null);
+  };
+
+  const ctx: SidebarCtx = {
+    view,
+    s,
+    now,
+    pulse,
+    drag,
+    over,
+    menuOpen: menu !== null,
+    editing,
+    collapsed: new Set(layout.collapsed),
+    toggle,
+    setEditing,
+    openMenu: (at, items) => setMenu({ at, items }),
+    rowMenu: (w, bucket) => {
+      const ws = paseo.workspaces.ref(w.ref);
+      const pin = { label: w.pinnedAt ? "Unpin" : "Pin", onPress: () => act(ws.setPinned(!w.pinnedAt)) };
+      const rename = { label: "Rename", onPress: () => setEditing({ kind: "row", key: w.ref.key }) };
+      const archive = { label: "Archive", danger: true, onPress: () => act(ws.archive()) };
+      if (bucket === "overnight")
+        return [
+          pin,
+          {
+            label: "Dismiss from Overnight",
+            onPress: () => act(ws.setMetadata({ group: null, overnightDismissed: true })),
+          },
+          rename,
+          archive,
+        ];
+      const project = w.project.key;
+      const targets: MenuItem[] = [
+        ...(layout.groupsByProject[project] ?? []).map((group) => ({
+          label: group.name,
+          onPress: () => moveTo(w.ref, `group:${group.id}`),
+        })),
+        { label: "Ungrouped", onPress: () => moveTo(w.ref, `loose:${project}`) },
+      ];
+      // Pinned rows stay in Pinned whatever their group, so moving them would look like a no-op.
+      if (bucket === "pinned") return [pin, rename, archive];
+      return [pin, { label: "Move to", submenu: targets }, rename, archive];
+    },
+    groupMenu: (project, id) => [
+      { label: "Rename group", onPress: () => setEditing({ kind: "group", id }) },
+      { label: "New group", onPress: () => newGroup(project) },
+      { label: "Delete group", danger: true, onPress: () => deleteGroup(project, id) },
+    ],
+    projectMenu: (ref) => [
+      { label: "New group", onPress: () => newGroup(ref.key) },
+      { label: "New workspace", onPress: () => view.navigation.openProject(ref) },
+      {
+        label: layout.collapsed.includes(`project:${ref.key}`) ? "Expand project" : "Collapse project",
+        onPress: () => toggle(`project:${ref.key}`),
+      },
+    ],
+    rename: (w, title) => act(paseo.workspaces.ref(w.ref).setTitle(title)),
+    renameGroup: (project, id, name) =>
+      setGroups(project, (groups) => groups.map((group) => (group.id === id ? { ...group, name } : group))),
+    addGroup: (project, name) =>
+      setGroups(project, (groups) => [
+        ...groups,
+        { id: `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name },
+      ]),
+    dragStart: (next) => {
+      dragRef.current = next;
+      overRef.current = null;
+      // Re-render after the browser has captured the drag image; DOM changes in dragstart cancel it.
+      setTimeout(() => setDrag(dragRef.current), 0);
+    },
+    dragOver: (next) => {
+      const current = dragRef.current;
+      if (!current) return false;
+      const project = projectOf(next.bucket);
+      const accepted =
+        current.kind === "group"
+          ? next.key === null && next.bucket.startsWith("group:") && project === current.project
+          : next.bucket === current.bucket || (current.project !== null && project === current.project);
+      if (!accepted) return false;
+      const prev = overRef.current;
+      if (!prev || prev.bucket !== next.bucket || prev.key !== next.key || prev.after !== next.after) {
+        overRef.current = next;
+        setOver(next);
+      }
+      return true;
+    },
+    drop: () => {
+      const current = dragRef.current;
+      const target = overRef.current;
+      endDrag();
+      if (!current || !target) return false;
+      if (current.kind === "group") {
+        const targetId = target.bucket.slice(6);
+        if (targetId !== current.key)
+          setGroups(current.project, (groups) => {
+            const moving = groups.find((group) => group.id === current.key);
+            const rest = groups.filter((group) => group.id !== current.key);
+            const at = rest.findIndex((group) => group.id === targetId);
+            if (moving && at >= 0) rest.splice(at + (target.after ? 1 : 0), 0, moving);
+            return moving && at >= 0 ? rest : groups;
+          });
+        return true;
+      }
+      if (target.key === current.key) return true;
+      const keys = keysOf(target.bucket, current.key);
+      const at = target.key ? keys.indexOf(target.key) : -1;
+      keys.splice(at < 0 ? keys.length : at + (target.after ? 1 : 0), 0, current.key);
+      place(target.bucket, keys);
+      if (target.bucket !== current.bucket) setGroup(current.ref, target.bucket);
+      return true;
+    },
+    dragEnd: endDrag,
+  };
+
+  const pinned = lists.get("pinned") ?? [];
+  const overnight = lists.get("overnight") ?? [];
+  // Same rule Project uses to hide itself, so only real sections get a divider above.
+  const shownProjects = projects.filter(
+    (ref) =>
+      (layout.groupsByProject[ref.key]?.length ?? 0) > 0 ||
+      (lists.get(`loose:${ref.key}`)?.length ?? 0) > 0 ||
+      (editing?.kind === "new" && editing.project === ref.key),
+  );
+  return (
+    <Ctx.Provider value={ctx}>
+      <ScrollView style={s.root} contentContainerStyle={s.content}>
+        {settings ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void (settings.status === "invalid" ? settings.reset() : settings.reload())}
+          >
+            <Text style={s.notice}>
+              {`${settings.status === "error" || settings.status === "invalid" ? settings.error : settings.saveError} · ${settings.status === "invalid" ? "Reset layout" : "Reload"}`}
+            </Text>
+          </Pressable>
+        ) : null}
+        {pinned.length ? (
+          <Section bucket="pinned" project={null} items={pinned} header={{ title: "Pinned", icon: "Pin" }} first />
+        ) : null}
+        {overnight.length ? (
+          <Section
+            bucket="overnight"
+            project={null}
+            items={overnight}
+            header={{ title: "Overnight", icon: "Moon" }}
+            agents={agentCounts}
+            first={pinned.length === 0}
+          />
+        ) : null}
+        {shownProjects.map((ref, i) => (
+          <Project
+            key={ref.key}
+            projectRef={ref}
+            lists={lists}
+            layout={layout}
+            divider={i > 0 || pinned.length > 0 || overnight.length > 0}
+          />
+        ))}
+      </ScrollView>
+      <Menu menu={menu} setMenu={setMenu} />
+    </Ctx.Provider>
+  );
+}
+
+function Project({
+  projectRef,
+  lists,
+  layout,
+  divider,
+}: {
+  projectRef: ProjectRef;
+  lists: ReadonlyMap<string, readonly WorkspaceRef[]>;
+  layout: Layout;
+  divider: boolean;
+}) {
+  const c = useCtx();
+  const { s, view } = c;
+  const project = useProject(projectRef);
+  const key = projectRef.key;
+  const ref = useWeb({ onContextMenu: (at) => c.openMenu(at, c.projectMenu(projectRef)) });
+  const { hovered, hoverProps } = useHover(c.drag !== null || c.menuOpen);
+  const groups = layout.groupsByProject[key] ?? [];
+  const loose = lists.get(`loose:${key}`) ?? [];
+  const adding = c.editing?.kind === "new" && c.editing.project === key;
+  if (!project || (!groups.length && !loose.length && !adding)) return null;
+  const collapsed = c.collapsed.has(`project:${key}`);
+  return (
+    <View style={divider && s.projectSection}>
+      {divider ? <View style={s.divider} /> : null}
+      <Pressable
+        ref={ref}
+        accessibilityRole="button"
+        accessibilityLabel={`Toggle ${project.displayName}`}
+        onPress={() => c.toggle(`project:${key}`)}
+        onLongPress={
+          view.layout.platform === "web" ? undefined : () => c.openMenu(null, c.projectMenu(projectRef))
+        }
+        {...hoverProps}
+        style={s.project}
+      >
+        <ProjectIcon project={project} />
+        <Text numberOfLines={1} style={[s.projectText, hovered && s.projectTextHovered]}>
+          {project.displayName}
+        </Text>
+        <Chevron collapsed={collapsed} hovered={hovered} faint />
+      </Pressable>
+      <Collapsible open={!collapsed}>
+        <View>
+          {groups.map((group, i) => (
+            <Section
+              key={group.id}
+              bucket={`group:${group.id}`}
+              project={key}
+              items={lists.get(`group:${group.id}`) ?? []}
+              header={{ title: group.name, groupId: group.id }}
+              first={i === 0}
+            />
+          ))}
+          {adding ? (
+            <View style={[s.newGroup, !groups.length && s.firstGroupSection]}>
+              <InlineInput
+                value=""
+                placeholder="Group name, then Enter"
+                onSave={(name) => c.addGroup(key, name)}
+              />
+            </View>
+          ) : null}
+          <Section
+            bucket={`loose:${key}`}
+            project={key}
+            items={loose}
+            first={!groups.length && !adding}
+          />
+        </View>
+      </Collapsible>
+    </View>
+  );
+}
+
+/** The project's Paseo icon (custom or found in the repo), else the folder glyph. */
+function ProjectIcon({ project }: { project: PluginProjectSnapshot }) {
+  const { s, view } = useCtx();
+  const getIcon = useRpc(projectIconRpc);
+  const { data: icon } = useQuery({
+    queryKey: ["project-icon", project.ref.key, project.iconRevision],
+    queryFn: () => getIcon({ projectId: project.ref.id }),
+    staleTime: Infinity,
+  });
+  // Native Image decodes neither SVG nor ICO containers.
+  const drawable =
+    icon && (view.layout.platform === "web" || !["image/svg+xml", "image/x-icon"].includes(icon.mimeType));
+  return drawable ? (
+    <Image
+      source={{ uri: `data:${icon.mimeType};base64,${icon.data}` }}
+      style={s.projectIcon}
+      resizeMode="contain"
+    />
+  ) : (
+    <Icon name="Folder" size={s.iconSize} color={view.theme.colors.foregroundMuted} />
+  );
+}

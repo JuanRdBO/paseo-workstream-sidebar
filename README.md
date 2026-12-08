@@ -1,0 +1,71 @@
+# Workstream Sidebar
+
+A [Paseo](https://paseo.sh) sidebar view that sorts workspaces into a tree: **Pinned**, **Overnight**, then each project with its own named groups.
+
+![Workstream Sidebar](media/sidebar-preview.png)
+
+## Install
+
+```bash
+paseo plugin add git:JuanRdBO/paseo-workstream-sidebar
+```
+
+Then pick the **Workstreams** view in the Paseo sidebar. Requires Paseo 0.20.0 or later.
+
+## Features
+
+- **Pinned** keeps pinned workspaces at the top, whatever their project or group.
+- **Overnight** collects long-running work (see below) and shows how many agents are still running.
+- **Project groups**: make named groups inside a project and file workspaces into them.
+- **Project icons** match the built-in sidebar, including custom icons.
+- **Collapsible sections**, remembered per device.
+- **Synced layout**: groups and order follow you across desktop and mobile apps on the same host.
+- **Touch-sized** rows, headers and menus on iOS and Android.
+
+## Controls
+
+Right-click (long-press on touch):
+
+| On | Actions |
+| --- | --- |
+| Workspace | Pin / Unpin, Move to (group or Ungrouped), Rename, Archive |
+| Pinned workspace | Unpin, Rename, Archive |
+| Overnight workspace | Pin, Dismiss from Overnight, Rename, Archive |
+| Group | Rename group, New group, Delete group |
+| Project | New group, New workspace, Collapse / Expand |
+
+Drag and drop (desktop):
+
+- Drag a workspace to reorder it, or drop it on another group of the same project to move it.
+- Drag a group header to reorder groups.
+
+## Overnight convention
+
+A workspace shows in Overnight when either is true:
+
+- its metadata has `group: "overnight"`, or
+- it has an open agent with the label `supervisorRun`.
+
+Dismissing it sets `overnightDismissed: true` in its metadata, which keeps it out of Overnight.
+
+## Where data lives
+
+- Group membership: the workspace's `workstreamGroup` metadata.
+- Group names and row order: host plugin settings, shared by every app on that host (desktop, iPhone, iPad).
+- Collapsed sections: per-device plugin settings.
+- Project icons: read-only lookup of Paseo's `projects/projects.json` and the registered project folders. The client only sends a project ID; the daemon resolves the folder.
+
+No network requests.
+
+## Development
+
+```bash
+npm install
+npm run typecheck
+paseo plugin add ./            # from a local checkout
+paseo plugin reload workstream-sidebar
+```
+
+## License
+
+MIT
