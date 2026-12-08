@@ -5,6 +5,7 @@ import { Platform, type View } from "react-native";
 interface DomEvent {
   clientX: number;
   clientY: number;
+  pointerType?: string;
   preventDefault(): void;
   stopPropagation(): void;
   dataTransfer: { setData(type: string, data: string): void; effectAllowed: string; dropEffect: string } | null;
@@ -26,10 +27,12 @@ export interface WebHandlers {
   /** Return true when handled. */
   onDrop?(): boolean;
   onDragEnd?(): void;
+  /** Mouse enters or leaves the element itself; moving between its children does not fire. */
+  onHover?(hovered: boolean): void;
 }
 
 /**
- * Right-click and HTML5 drag-and-drop on React Native Web, attached to the element RNW renders,
+ * Right-click, hover and HTML5 drag-and-drop on React Native Web, attached to the element RNW renders,
  * so RNW never strips the DOM props. A no-op on iOS and Android.
  */
 export function useWeb(handlers: WebHandlers) {
@@ -83,6 +86,11 @@ export function useWeb(handlers: WebHandlers) {
           e.stopPropagation();
         },
         dragend: () => latest.current.onDragEnd?.(),
+        // pointerenter/leave don't bubble from children, so the whole row stays one hover target.
+        pointerenter: (e) => {
+          if (e.pointerType !== "touch") latest.current.onHover?.(true);
+        },
+        pointerleave: () => latest.current.onHover?.(false),
       };
       for (const [type, listener] of Object.entries(listeners)) el.addEventListener(type, listener);
       off.current = () => {

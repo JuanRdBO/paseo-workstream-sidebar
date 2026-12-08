@@ -274,7 +274,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       const ws = paseo.workspaces.ref(w.ref);
       const pin = { label: w.pinnedAt ? "Unpin" : "Pin", onPress: () => act(ws.setPinned(!w.pinnedAt)) };
       const rename = { label: "Rename", onPress: () => setEditing({ kind: "row", key: w.ref.key }) };
-      const archive = { label: "Archive", danger: true, onPress: () => act(ws.archive()) };
+      const archive = { label: "Archive", danger: true, onPress: () => ctx.archive(w) };
       if (bucket === "overnight")
         return [
           pin,
@@ -311,6 +311,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       },
     ],
     rename: (w, title) => act(paseo.workspaces.ref(w.ref).setTitle(title)),
+    archive: (w) => act(paseo.workspaces.ref(w.ref).archive()),
     renameGroup: (project, id, name) =>
       setGroups(project, (groups) => groups.map((group) => (group.id === id ? { ...group, name } : group))),
     addGroup: (project, name) =>

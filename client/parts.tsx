@@ -63,6 +63,7 @@ export interface SidebarCtx {
   groupMenu(project: string, id: string): MenuItem[];
   projectMenu(ref: ProjectRef): MenuItem[];
   rename(w: PluginWorkspaceSnapshot, title: string): void;
+  archive(w: PluginWorkspaceSnapshot): void;
   renameGroup(project: string, id: string, name: string): void;
   addGroup(project: string, name: string): void;
   dragStart(drag: Drag): void;
@@ -111,6 +112,7 @@ export function useHover(busy: boolean) {
   }, [busy]);
   return {
     hovered: hovered && !busy,
+    setHovered,
     hoverProps: { onHoverIn: () => setHovered(true), onHoverOut: () => setHovered(false) },
   };
 }
@@ -310,57 +312,73 @@ function RowBody({ w, bucket, project, agents, indent }: RowProps & { w: PluginW
   const key = w.ref.key;
   const editing = c.editing?.kind === "row" && c.editing.key === key;
   const menu = (at: MenuState["at"]) => c.openMenu(at, c.rowMenu(w, bucket));
+  const { hovered, setHovered } = useHover(c.drag !== null || c.menuOpen);
+  // Hover, right-click and drag live on the outer row, so they cover the archive button too.
   const ref = useWeb({
     draggable: !editing,
     onContextMenu: menu,
+    onHover: setHovered,
     onDragStart: () => c.dragStart({ kind: "row", key, ref: w.ref, bucket, project }),
     onDragOver: (y, top, height) => c.dragOver({ bucket, key, after: y > top + height / 2 }),
     onDrop: c.drop,
     onDragEnd: c.dragEnd,
   });
   const selected = view.active.workspace?.key === key;
-  const { hovered, hoverProps } = useHover(c.drag !== null || c.menuOpen);
   const line =
     c.drag?.kind === "row" && c.over?.bucket === bucket && c.over.key === key
       ? c.over.after
       : null;
   const title = w.title ?? w.name;
+  // Desktop hover swaps the time for an archive button; touch keeps the time.
+  const archive = view.layout.platform === "web" && hovered && !editing;
   return (
-    <Pressable
+    <View
       ref={ref}
-      accessibilityRole="button"
-      accessibilityLabel={`Open ${title}`}
-      disabled={editing}
-      onPress={() => view.navigation.openWorkspace(w.ref)}
-      onLongPress={view.layout.platform === "web" ? undefined : () => menu(null)}
-      {...hoverProps}
-      style={[
-        s.row,
-        { paddingLeft: indent },
-        selected && s.rowSelected,
-        c.drag?.kind === "row" && c.drag.key === key && s.dragging,
-      ]}
+      style={[s.row, selected && s.rowSelected, c.drag?.kind === "row" && c.drag.key === key && s.dragging]}
     >
       {hovered && !selected && !editing ? <Hover style={s.hoverRow} /> : null}
-      <Dot indicator={w.indicator} />
-      {editing ? (
-        <InlineInput value={title} onSave={(text) => c.rename(w, text)} />
-      ) : (
-        <Text numberOfLines={1} style={[s.rowText, (selected || hovered) && s.rowTextSelected]}>
-          {title}
-        </Text>
-      )}
-      {bucket === "overnight" ? (
-        <OvernightStatus w={w} agents={agents} active={selected || hovered} />
-      ) : (
-        <Text style={[s.time, (selected || hovered) && s.timeActive]}>
-          {ago(w.lastPromptAt ?? w.createdAt, c.now)}
-        </Text>
-      )}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Open ${title}`}
+        disabled={editing}
+        onPress={() => view.navigation.openWorkspace(w.ref)}
+        onLongPress={view.layout.platform === "web" ? undefined : () => menu(null)}
+        style={[s.rowMain, { paddingLeft: indent }, archive && s.rowMainShort]}
+      >
+        <Dot indicator={w.indicator} />
+        {editing ? (
+          <InlineInput value={title} onSave={(text) => c.rename(w, text)} />
+        ) : (
+          <Text numberOfLines={1} style={[s.rowText, (selected || hovered) && s.rowTextSelected]}>
+            {title}
+          </Text>
+        )}
+        {archive ? null : bucket === "overnight" ? (
+          <OvernightStatus w={w} agents={agents} active={selected || hovered} />
+        ) : (
+          <Text style={[s.time, (selected || hovered) && s.timeActive]}>
+            {ago(w.lastPromptAt ?? w.createdAt, c.now)}
+          </Text>
+        )}
+      </Pressable>
+      {/* A sibling of the open Pressable, so archiving never opens the workspace. */}
+      {archive ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Archive workspace"
+          onPress={() => c.archive(w)}
+          style={({ hovered: on, pressed }: { hovered?: boolean; pressed: boolean }) => [
+            s.archive,
+            (on || pressed) && s.archiveActive,
+          ]}
+        >
+          <Icon name="Archive" size={s.archiveIconSize} color={view.theme.colors.foreground} />
+        </Pressable>
+      ) : null}
       {line === null ? null : (
         <View style={[s.line, { left: indent }, line ? s.lineAfter : s.lineBefore]} />
       )}
-    </Pressable>
+    </View>
   );
 }
 
@@ -650,15 +668,35 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
     chevFaint: { opacity: 0.4 },
     chevFaintHovered: { opacity: 0.9 },
     row: {
+      flexDirection: "row",
+      alignItems: "center",
+      height: touch ? 44 : 28,
+      marginHorizontal: 8,
+      borderRadius: touch ? 8 : 6,
+    },
+    rowMain: {
       cursor: "pointer",
+      flex: 1,
+      minWidth: 0,
+      alignSelf: "stretch",
       flexDirection: "row",
       alignItems: "center",
       gap: touch ? 12 : 10,
-      height: touch ? 44 : 28,
-      marginHorizontal: 8,
       paddingRight: touch ? 14 : 10,
-      borderRadius: touch ? 8 : 6,
     },
+    rowMainShort: { paddingRight: 4 },
+    // Desktop row-hover archive button, styled like the project header +.
+    archive: {
+      cursor: "pointer",
+      width: 22,
+      height: 22,
+      marginRight: 5,
+      borderRadius: 6,
+      alignItems: "center",
+      justifyContent: "center",
+      opacity: 0.55,
+    },
+    archiveActive: { opacity: 0.95, backgroundColor: dark ? "rgba(255,255,255,0.08)" : c.surface2 },
     rowSelected: { backgroundColor: dark ? "rgba(255,255,255,0.08)" : c.surface2 },
     rowText: { flex: 1, color: c.foreground, opacity: 0.9, fontSize: touch ? 15 : 14 },
     rowTextSelected: { opacity: 1 },
@@ -736,5 +774,5 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
     menuText: { color: c.foreground, opacity: 0.9, fontSize: touch ? 15 : 13 },
     menuDanger: { color: c.statusDanger },
   });
-  return Object.assign(sheet, { runningColor, iconSize: touch ? 16 : 14, chevronSize: touch ? 12 : 10, plusIconSize: touch ? 18 : 15, menuItemHeight: touch ? 44 : 28 });
+  return Object.assign(sheet, { runningColor, iconSize: touch ? 16 : 14, chevronSize: touch ? 12 : 10, plusIconSize: touch ? 18 : 15, archiveIconSize: 13.5, menuItemHeight: touch ? 44 : 28 });
 }
