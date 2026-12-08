@@ -379,7 +379,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
   );
   return (
     <Ctx.Provider value={ctx}>
-      <ScrollView style={s.root} contentContainerStyle={s.content}>
+      <ScrollView style={s.root} contentContainerStyle={s.content} bounces={false} alwaysBounceVertical={false} overScrollMode="never">
         {settings ? (
           <Pressable
             accessibilityRole="button"

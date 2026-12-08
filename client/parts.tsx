@@ -527,7 +527,7 @@ export function Menu({
         onPress={close}
       >
         <Pressable style={[s.menu, place]}>
-          <ScrollView>
+          <ScrollView bounces={false} alwaysBounceVertical={false} overScrollMode="never">
             {menu.items.map((item, i) => (
               <MenuRow
                 key={i}
