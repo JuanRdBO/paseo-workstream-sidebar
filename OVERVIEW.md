@@ -14,6 +14,7 @@ Workstream Sidebar is a minimal sidebar view that lets you sort each project's w
 - Projects show the same icon as the built-in sidebar. The **+** on a project header starts a new workspace in that project.
 - On desktop, hovering a workspace shows an archive button. If a workspace has uncommitted files or unmerged commits, archiving asks you to confirm first.
 - On iOS and Android, rows and menus use larger touch targets.
+- **Instant cold start.** Each device keeps a small local copy of the last sidebar it showed, so opening Paseo from another computer or your phone draws the sidebar at once while the host connects.
 
 ## Setup
 
@@ -25,6 +26,7 @@ The iOS and Android apps cannot draw SVG project icons. If `rsvg-convert` (from 
 
 - A workspace's group is stored in its `workstreamGroup` metadata.
 - Group names and row order are stored on the host, so every app connected to it shows the same layout. Collapsed sections are stored on each device.
+- Each device also keeps a local copy of the last sidebar it showed (titles, status, groups and small project icons) for instant cold starts. It never leaves the device.
 - To show project icons, the daemon reads Paseo's project list and searches each registered project folder for an icon file, as the built-in sidebar does. The plugin reads these files and never writes them.
 - For mobile clients, the daemon may run `rsvg-convert` or `resvg` without a shell, with a 3-second timeout, on a temporary copy of an SVG project icon. The copy is deleted right after.
 - Before archiving, the daemon runs read-only `git` commands (`status`, `rev-parse`, `rev-list`) in that workspace's folder, without a shell and with a 3-second timeout. The client sends only the workspace ID; the folder comes from Paseo's own workspace list.

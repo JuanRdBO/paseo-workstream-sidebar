@@ -21,6 +21,8 @@ import {
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import type { PluginWorkspaceSnapshot, WorkspaceIndicator } from "@getpaseo/plugin";
+import type { CachedRow } from "../shared/settings";
+import { ago, overnightStatus, type Icon as CachedIcon } from "./cache";
 import { menuShadow, useWeb } from "./web";
 
 export type Drag =
@@ -70,6 +72,10 @@ export interface SidebarCtx {
   dragOver(over: Over): boolean;
   drop(): boolean;
   dragEnd(): void;
+  /** Set while the cold-start cache stands in for live data: rows by key and project names. */
+  cached: { rows: ReadonlyMap<string, CachedRow>; names: ReadonlyMap<string, string> } | null;
+  cachedIcons: Readonly<Record<string, CachedIcon>>;
+  rememberIcon(projectKey: string, icon: CachedIcon | null): void;
 }
 
 /** What the archive confirmation shows; `diff` is the fallback when git could not be read. */
@@ -146,28 +152,6 @@ export function useCtx(): SidebarCtx {
   const ctx = useContext(Ctx);
   if (!ctx) throw new Error("Workstream sidebar context missing");
   return ctx;
-}
-
-const str = (value: unknown) => (typeof value === "string" ? value : null);
-
-export function ago(iso: string | null, now: number): string {
-  const t = iso ? Date.parse(iso) : NaN;
-  if (Number.isNaN(t)) return "";
-  const minutes = Math.max(0, Math.floor((now - t) / 60_000));
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d`;
-  return new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
-}
-
-function clock(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const minutes = String(d.getMinutes()).padStart(2, "0");
-  return ` · ${d.getHours() % 12 || 12}:${minutes}${d.getHours() < 12 ? "a" : "p"}`;
 }
 
 /**
@@ -346,21 +330,6 @@ export function InlineInput({
   );
 }
 
-/** Plain right-column text, like timestamps: blue while live, otherwise quiet. */
-function OvernightStatus({ w, agents, active }: { w: PluginWorkspaceSnapshot; agents: number; active: boolean }) {
-  const { s, now } = useCtx();
-  const meta = w.metadata;
-  // Live state only: a stale overnightStatus "running" after a crash must not keep the badge.
-  if (agents > 0 || w.status === "running")
-    return <Text style={[s.time, s.timeLive]}>{agents > 0 ? `${agents} active` : "running"}</Text>;
-  const at = str(meta.overnightFinishedAt) ?? w.statusEnteredAt ?? w.lastPromptAt;
-  return (
-    <Text style={[s.time, active && s.timeActive]}>
-      {meta.overnightStatus === "done" ? `done${at ? clock(at) : ""}` : ago(w.lastPromptAt ?? w.createdAt, now)}
-    </Text>
-  );
-}
-
 interface RowProps {
   item: WorkspaceRef;
   bucket: string;
@@ -370,24 +339,38 @@ interface RowProps {
   indent: number;
 }
 
+/** A live row, or its cached copy before live data arrives (open only: no menu, drag or archive). */
 export function Row(props: RowProps) {
   const w = useWorkspace(props.item);
-  return w ? <RowBody {...props} w={w} /> : null;
+  const cached = useCtx().cached?.rows.get(props.item.key) ?? null;
+  return w || cached ? <RowBody {...props} w={w} cached={cached} /> : null;
 }
 
-function RowBody({ w, bucket, project, agents, indent }: RowProps & { w: PluginWorkspaceSnapshot }) {
+function RowBody({
+  item,
+  w,
+  cached,
+  bucket,
+  project,
+  agents,
+  indent,
+}: RowProps & { w: PluginWorkspaceSnapshot | null; cached: CachedRow | null }) {
   const c = useCtx();
   const { s, view } = c;
-  const key = w.ref.key;
-  const editing = c.editing?.kind === "row" && c.editing.key === key;
-  const menu = (at: MenuState["at"]) => c.openMenu(at, c.rowMenu(w, bucket));
+  const key = item.key;
+  const editing = w !== null && c.editing?.kind === "row" && c.editing.key === key;
+  const menu = (at: MenuState["at"]) => {
+    if (w) c.openMenu(at, c.rowMenu(w, bucket));
+  };
   const { hovered, setHovered } = useHover(c.drag !== null || c.menuOpen);
   // Hover, right-click and drag live on the outer row, so they cover the archive button too.
   const ref = useWeb({
-    draggable: !editing,
-    onContextMenu: menu,
+    draggable: w !== null && !editing,
+    onContextMenu: w ? menu : undefined,
     onHover: setHovered,
-    onDragStart: () => c.dragStart({ kind: "row", key, ref: w.ref, bucket, project }),
+    onDragStart: () => {
+      if (w) c.dragStart({ kind: "row", key, ref: w.ref, bucket, project });
+    },
     onDragOver: (y, top, height) => c.dragOver({ bucket, key, after: y > top + height / 2 }),
     onDrop: c.drop,
     onDragEnd: c.dragEnd,
@@ -397,9 +380,16 @@ function RowBody({ w, bucket, project, agents, indent }: RowProps & { w: PluginW
     c.drag?.kind === "row" && c.over?.bucket === bucket && c.over.key === key
       ? c.over.after
       : null;
-  const title = w.title ?? w.name;
+  const title = w ? (w.title ?? w.name) : (cached?.title ?? "");
   // Desktop hover swaps the time for an archive button; touch keeps the time.
-  const archive = view.layout.platform === "web" && hovered && !editing;
+  const archive = w !== null && view.layout.platform === "web" && hovered && !editing;
+  const night =
+    bucket !== "overnight"
+      ? null
+      : w
+        ? overnightStatus(w, agents)
+        : { text: cached?.overnightText ?? null, live: cached?.overnightActive === true };
+  const time = night?.text ?? ago(w ? (w.lastPromptAt ?? w.createdAt) : (cached?.timeMs ?? 0), c.now);
   return (
     <View
       ref={ref}
@@ -410,28 +400,24 @@ function RowBody({ w, bucket, project, agents, indent }: RowProps & { w: PluginW
         accessibilityRole="button"
         accessibilityLabel={`Open ${title}`}
         disabled={editing}
-        onPress={() => view.navigation.openWorkspace(w.ref)}
-        onLongPress={view.layout.platform === "web" ? undefined : () => menu(null)}
+        onPress={() => view.navigation.openWorkspace(w?.ref ?? item)}
+        onLongPress={view.layout.platform === "web" || !w ? undefined : () => menu(null)}
         style={[s.rowMain, { paddingLeft: indent }, archive && s.rowMainShort]}
       >
-        <Dot indicator={w.indicator} />
-        {editing ? (
+        <Dot indicator={w?.indicator ?? (cached?.indicator as WorkspaceIndicator)} />
+        {editing && w ? (
           <InlineInput value={title} onSave={(text) => c.rename(w, text)} />
         ) : (
           <Text numberOfLines={1} style={[s.rowText, (selected || hovered) && s.rowTextSelected]}>
             {title}
           </Text>
         )}
-        {archive ? null : bucket === "overnight" ? (
-          <OvernightStatus w={w} agents={agents} active={selected || hovered} />
-        ) : (
-          <Text style={[s.time, (selected || hovered) && s.timeActive]}>
-            {ago(w.lastPromptAt ?? w.createdAt, c.now)}
-          </Text>
+        {archive ? null : (
+          <Text style={[s.time, night?.live ? s.timeLive : (selected || hovered) && s.timeActive]}>{time}</Text>
         )}
       </Pressable>
       {/* A sibling of the open Pressable, so archiving never opens the workspace. */}
-      {archive ? (
+      {archive && w ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Archive workspace"
@@ -484,9 +470,10 @@ export function Section({
     onDragOver: (y, top, height) => c.dragOver({ bucket, key: null, after: y > top + height / 2 }),
     onDrop: c.drop,
   });
+  const live = c.cached === null;
   const headerRef = useWeb({
-    draggable: !!groupId && !renaming,
-    onContextMenu: groupId ? groupMenu : undefined,
+    draggable: !!groupId && !renaming && live,
+    onContextMenu: groupId && live ? groupMenu : undefined,
     onDragStart: () => {
       if (groupId && project) c.dragStart({ kind: "group", key: groupId, bucket, project });
     },
@@ -540,7 +527,7 @@ export function Section({
           accessibilityLabel={`Toggle ${header.title}`}
           disabled={renaming}
           onPress={() => c.toggle(bucket)}
-          onLongPress={groupId && view.layout.platform !== "web" ? () => groupMenu(null) : undefined}
+          onLongPress={groupId && live && view.layout.platform !== "web" ? () => groupMenu(null) : undefined}
           {...hoverProps}
           style={level === "group" ? s.groupHeader : s.project}
         >

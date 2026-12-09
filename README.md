@@ -29,6 +29,7 @@ Also:
 - **New workspace** from the **+** on each project header.
 - **Safe archive.** On desktop, hover a workspace for an archive button. Archiving a workspace with uncommitted files or unmerged commits asks first.
 - **Touch-sized** rows, headers and menus on iOS and Android.
+- **Instant cold start.** Each device keeps a local copy of the last sidebar, so it draws at once while a remote host connects.
 
 ## Controls
 
@@ -50,6 +51,7 @@ Drag and drop (desktop):
 - Group membership: the workspace's `workstreamGroup` metadata.
 - Group names and row order: host plugin settings, shared by every app on that host (desktop, iPhone, iPad).
 - Collapsed sections: per-device plugin settings.
+- Cold-start cache: the last sidebar shown (titles, status, groups, small project icons), in a per-device plugin settings document and, on web and desktop, a `localStorage` copy without icons. Rows from the cache open on click; menus, drag and the **+** wait for live data. A disconnect never clears it.
 - Project icons: read-only lookup of Paseo's `projects/projects.json` and the registered project folders. The client only sends a project ID; the daemon resolves the folder.
 - Archive check: the client sends only a workspace ID. The daemon looks up its folder in Paseo's `projects/workspaces.json` and runs read-only `git status`, `rev-parse` and `rev-list` there, without a shell, with a 3-second timeout and repo `core.fsmonitor` turned off. Unmerged commits are counted against the saved base branch, else `origin/main`, `main`, `origin/master` or `master`. If the workspace is on another host, its diff stat decides. If the check fails (for example, git times out), archiving asks first.
 
@@ -62,6 +64,7 @@ No network requests.
 ```bash
 npm install
 npm run typecheck
+npm test
 paseo plugin add ./            # from a local checkout
 paseo plugin reload workstream-sidebar
 ```

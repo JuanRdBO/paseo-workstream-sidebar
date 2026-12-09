@@ -8,6 +8,7 @@ import {
   useProject,
   useProjects,
   useRpc,
+  useHosts,
   useSettings,
   useWorkspaces,
   type PluginSidebarViewProps,
@@ -16,7 +17,20 @@ import {
 } from "@getpaseo/plugin/client";
 import type { PluginProjectSnapshot, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { projectIconRpc, workspaceGitRpc } from "../shared/rpc";
-import { deviceLayoutSettings, hostLayoutSettings, type HostLayout, type Layout } from "../shared/settings";
+import { deviceLayoutSettings, hostLayoutSettings, sidebarCacheSettings, type CachedRow, type Layout } from "../shared/settings";
+import {
+  buildCache,
+  cacheView,
+  localStore,
+  newerCache,
+  readLocalCache,
+  resolveHydration,
+  sameCachePayload,
+  toCachedRow,
+  withoutIcons,
+  writeLocalCache,
+  type Icon as CachedIcon,
+} from "./cache";
 import {
   Section,
   Chevron,
@@ -39,7 +53,8 @@ import {
 import { useWeb } from "./web";
 
 // Buckets: "pinned", "overnight", "group:<id>", "loose:<projectKey>" (ungrouped).
-const EMPTY_HOST: HostLayout = { groupsByProject: {}, rowOrderByBucket: {} };
+const SETTLE_MS = 2500;
+const SAVE_DELAY_MS = 1500;
 const isEmpty = (record: object | undefined) => !record || Object.keys(record).length === 0;
 const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((item, i) => item === b[i]);
@@ -76,6 +91,7 @@ function useStored<T extends object>(settings: {
   };
   return { stored, values: pending ?? stored, update };
 }
+const visible = (w: PluginWorkspaceSnapshot) => !w.archivingAt && !w.background;
 const recency = (w: PluginWorkspaceSnapshot) => Date.parse(w.lastPromptAt ?? w.createdAt ?? "") || 0;
 
 /** Rows not yet placed by hand come first (newest first), then the saved order. */
@@ -97,7 +113,64 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
   const deviceSettings = useSettings(deviceLayoutSettings);
   const host = useStored(hostSettings);
   const device = useStored(deviceSettings);
-  const shared = host.values ?? EMPTY_HOST;
+  // Last sidebar seen on this device. localStorage paints web and desktop on the first frame; the
+  // device document (local storage on iOS and Android too) loads without the host.
+  const cacheSettings = useSettings(sidebarCacheSettings);
+  const [localCache, setLocalCache] = useState(readLocalCache);
+  const nativeCache = cacheSettings.status === "ready" ? cacheSettings.values.cache : null;
+  const cache = newerCache(nativeCache, localCache);
+  // Icons are kept in the device document only; the localStorage mirror leaves them out.
+  const cachedIcons = nativeCache?.icons ?? {};
+
+  // Live supervisor agents per workspace, plus "running:<workspace>" for the running ones.
+  const supervised = useAgents({
+    where: (agent) => agent.status !== "closed" && Boolean(agent.labels.supervisorRun),
+    groupBy: (agent) =>
+      agent.status === "running"
+        ? [agent.workspace.key, `running:${agent.workspace.key}`]
+        : agent.workspace.key,
+  });
+  const agentCounts = new Map(supervised.map((group) => [group.key, group.items.length]));
+  // Projects grouped one per group so each carries its display name for the cache.
+  const projectGroups = useProjects({
+    orderBy: "displayName",
+    groupBy: (p) => ({ key: p.ref.key, title: p.displayName }),
+  });
+  // One compact row per visible workspace, carried in the group title: the public hooks return
+  // refs only, and this keeps the snapshot read inside Paseo's own projection.
+  const rowGroups = useWorkspaces({
+    where: visible,
+    groupBy: (w) => ({ key: w.ref.key, title: JSON.stringify(toCachedRow(w, agentCounts.get(`running:${w.ref.key}`) ?? 0)) }),
+  });
+
+  // Cold start: before live workspaces arrive, the cache stands in. Empty for real only while a host
+  // is online: once live data was seen and went away (last workspace archived), or host settings
+  // stayed ready with nothing live. A disconnect or laptop sleep keeps the cache.
+  const hasOnlineHost = useHosts().some((h) => h.status === "online");
+  const liveEmpty = rowGroups.length === 0;
+  const hadLiveData = useRef(false);
+  if (!liveEmpty) hadLiveData.current = true;
+  const hostReady = hostSettings.status === "ready";
+  const [settledEmpty, setSettledEmpty] = useState(false);
+  useEffect(() => {
+    setSettledEmpty(false);
+    if (!liveEmpty || !hostReady || !hasOnlineHost) return;
+    const timer = setTimeout(() => setSettledEmpty(true), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [liveEmpty, hostReady, hasOnlineHost]);
+  const hydration = resolveHydration({
+    liveEmpty,
+    hasProjects: projectGroups.length > 0,
+    hadLiveData: hadLiveData.current,
+    settledEmpty,
+    hasOnlineHost,
+    cache,
+    hostValues: host.values,
+    hostStatus: hostSettings.status,
+  });
+  const cached = useMemo(() => (hydration.usingCache && cache ? cacheView(cache) : null), [hydration.usingCache, cache]);
+  // Until host settings load, the cached groups and order keep live rows from flashing ungrouped.
+  const shared = cached ? { ...hydration.layout, groupsByProject: cached.groupsByProject } : hydration.layout;
   const layout: Layout = { ...shared, collapsed: device.values?.collapsed ?? [] };
   const update = (change: (layout: Layout) => Layout) => {
     host.update((h) => {
@@ -165,19 +238,9 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         ? (groupProject.get(bucket.slice(6)) ?? null)
         : null;
 
-  // Live supervisor agents per workspace, plus "running:<workspace>" for the running ones.
-  const supervised = useAgents({
-    where: (agent) => agent.status !== "closed" && Boolean(agent.labels.supervisorRun),
-    groupBy: (agent) =>
-      agent.status === "running"
-        ? [agent.workspace.key, `running:${agent.workspace.key}`]
-        : agent.workspace.key,
-  });
-  const agentCounts = new Map(supervised.map((group) => [group.key, group.items.length]));
-
   // Each workspace lands in one bucket; "meta:<groupId>" also lists every holder of a group id.
   const buckets = useWorkspaces({
-    where: (w) => !w.archivingAt && !w.background,
+    where: visible,
     orderBy: (a, b) => recency(b) - recency(a),
     groupBy: (w) => {
       const group = typeof w.metadata.workstreamGroup === "string" ? w.metadata.workstreamGroup : null;
@@ -194,7 +257,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       return group ? [bucket, `meta:${group}`] : bucket;
     },
   });
-  const lists = useMemo(
+  const liveLists = useMemo(
     () =>
       new Map(
         buckets.map((group) => [
@@ -206,7 +269,8 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       ),
     [buckets, layout.rowOrderByBucket],
   );
-  const projects = useProjects({ orderBy: "displayName" });
+  const lists: ReadonlyMap<string, readonly WorkspaceRef[]> = cached?.lists ?? liveLists;
+  const projects = cached?.projects ?? projectGroups.flatMap((group) => group.items.slice(0, 1));
 
   const act = (promise: Promise<unknown>) =>
     void promise.catch((error: unknown) =>
@@ -305,7 +369,19 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     setOver(null);
   };
 
+  // Fresh icons this session; null means the project has none. Saved with the cache below.
+  const [icons, setIcons] = useState<Record<string, CachedIcon | null>>({});
+  const rememberIcon = (key: string, icon: CachedIcon | null) =>
+    setIcons((current) =>
+      key in current && current[key]?.data === icon?.data && current[key]?.mimeType === icon?.mimeType
+        ? current
+        : { ...current, [key]: icon },
+    );
+
   const ctx: SidebarCtx = {
+    cached: cached && { rows: cached.rows, names: cached.names },
+    cachedIcons,
+    rememberIcon,
     view,
     s,
     now,
@@ -317,7 +393,10 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     collapsed: new Set(layout.collapsed),
     toggle,
     setEditing,
-    openMenu: (at, items) => setMenu({ at, items }),
+    // Cached entries may be stale, so no menus (and no drags, see dragStart) until live data arrives.
+    openMenu: (at, items) => {
+      if (!cached) setMenu({ at, items });
+    },
     rowMenu: (w, bucket) => {
       const ws = paseo.workspaces.ref(w.ref);
       const pin = { label: w.pinnedAt ? "Unpin" : "Pin", onPress: () => act(ws.setPinned(!w.pinnedAt)) };
@@ -368,6 +447,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         { id: `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name },
       ]),
     dragStart: (next) => {
+      if (cached) return;
       dragRef.current = next;
       overRef.current = null;
       // Re-render after the browser has captured the drag image; DOM changes in dragstart cancel it.
@@ -426,6 +506,42 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       (lists.get(`loose:${ref.key}`)?.length ?? 0) > 0 ||
       (editing?.kind === "new" && editing.project === ref.key),
   );
+
+  // What the cache should hold now: nothing to write while loading, null once confirmed empty.
+  const names = new Map(projectGroups.map((group) => [group.key, group.title ?? ""]));
+  const next = !hydration.canWrite
+    ? undefined
+    : hydration.confirmedEmpty
+      ? null
+      : buildCache({
+          savedAt: 0,
+          hostLayout: shared,
+          lists,
+          rows: new Map(rowGroups.map((group) => [group.key, JSON.parse(group.title ?? "") as CachedRow])),
+          projects: shownProjects.map((ref) => ({ ref, displayName: names.get(ref.key) ?? "" })),
+          icons: { ...cachedIcons, ...icons },
+        });
+  const nextJson = next === undefined ? undefined : JSON.stringify(next);
+  // An invalid document (older schema, corrupt) is overwritten in place.
+  const nativeRevision =
+    cacheSettings.status === "ready" || cacheSettings.status === "invalid" ? cacheSettings.revision : null;
+  // Debounced, and only when the content changed, so an idle sidebar never writes.
+  useEffect(() => {
+    if (next === undefined) return;
+    const local = localStore() !== null && !sameCachePayload(withoutIcons(next), localCache);
+    const native = nativeRevision !== null && !sameCachePayload(next, nativeCache);
+    if (!local && !native) return;
+    const timer = setTimeout(() => {
+      const saved = next && { ...next, savedAt: Date.now() };
+      if (local) {
+        writeLocalCache(saved);
+        setLocalCache(withoutIcons(saved));
+      }
+      if (native && nativeRevision !== null) void cacheSettings.save({ cache: saved }, nativeRevision);
+    }, SAVE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [nextJson, nativeRevision]);
+
   return (
     <Ctx.Provider value={ctx}>
       <ScrollView
@@ -494,12 +610,13 @@ function Project({
   const { s, view } = c;
   const project = useProject(projectRef);
   const key = projectRef.key;
-  const ref = useWeb({ onContextMenu: (at) => c.openMenu(at, c.projectMenu(projectRef)) });
+  const name = project?.displayName ?? c.cached?.names.get(key);
+  const ref = useWeb({ onContextMenu: c.cached ? undefined : (at) => c.openMenu(at, c.projectMenu(projectRef)) });
   const { hovered, hoverProps } = useHover(c.drag !== null || c.menuOpen);
   const groups = layout.groupsByProject[key] ?? [];
   const loose = lists.get(`loose:${key}`) ?? [];
   const adding = c.editing?.kind === "new" && c.editing.project === key;
-  if (!project || (!groups.length && !loose.length && !adding)) return null;
+  if (name === undefined || (!groups.length && !loose.length && !adding)) return null;
   const collapsed = c.collapsed.has(`project:${key}`);
   return (
     <View style={divider && s.projectSection}>
@@ -509,25 +626,28 @@ function Project({
         <Pressable
           ref={ref}
           accessibilityRole="button"
-          accessibilityLabel={`Toggle ${project.displayName}`}
+          accessibilityLabel={`Toggle ${name}`}
           onPress={() => c.toggle(`project:${key}`)}
           onLongPress={
-            view.layout.platform === "web" ? undefined : () => c.openMenu(null, c.projectMenu(projectRef))
+            view.layout.platform === "web" || c.cached ? undefined : () => c.openMenu(null, c.projectMenu(projectRef))
           }
           {...hoverProps}
           style={[s.project, s.projectToggle]}
         >
-          <ProjectIcon project={project} />
+          <ProjectIcon projectRef={projectRef} project={project} />
           <Text numberOfLines={1} style={[s.projectText, hovered && s.projectTextHovered]}>
-            {project.displayName}
+            {name}
           </Text>
           <Chevron collapsed={collapsed} hovered={hovered} faint />
         </Pressable>
-        <NewWorkspaceButton
-          name={project.displayName}
-          headerHovered={hovered}
-          onPress={() => view.navigation.openProject(projectRef)}
-        />
+        {/* openProject throws "project unavailable" until the live project loads. */}
+        {c.cached ? null : (
+          <NewWorkspaceButton
+            name={name}
+            headerHovered={hovered}
+            onPress={() => view.navigation.openProject(projectRef)}
+          />
+        )}
       </View>
       <Collapsible open={!collapsed}>
         <View>
@@ -597,17 +717,27 @@ function NewWorkspaceButton({
   );
 }
 
-/** The project's Paseo icon (custom or found in the repo), else the folder glyph. */
-function ProjectIcon({ project }: { project: PluginProjectSnapshot }) {
-  const { s, view } = useCtx();
+/**
+ * The project's Paseo icon (custom or found in the repo), else the folder glyph. The cached icon
+ * paints at once and the host's answer replaces it; fresh answers go back into the cache.
+ */
+function ProjectIcon({ projectRef, project }: { projectRef: ProjectRef; project: PluginProjectSnapshot | null }) {
+  const { s, view, cachedIcons, rememberIcon } = useCtx();
   const getIcon = useRpc(projectIconRpc);
   // Native clients ask the daemon for a PNG; web draws the SVG itself.
   const web = view.layout.platform === "web";
-  const { data: icon } = useQuery({
-    queryKey: ["project-icon", project.ref.key, project.iconRevision, !web],
-    queryFn: () => getIcon({ projectId: project.ref.id, rasterizeSvg: !web }),
+  const query = useQuery({
+    queryKey: ["project-icon", projectRef.key, project?.iconRevision ?? null, !web],
+    queryFn: () => getIcon({ projectId: projectRef.id, rasterizeSvg: !web }),
+    enabled: project !== null,
     staleTime: Infinity,
+    placeholderData: cachedIcons[projectRef.key],
   });
+  const icon = query.data;
+  const fresh = query.isSuccess && !query.isPlaceholderData;
+  useEffect(() => {
+    if (fresh) rememberIcon(projectRef.key, icon ?? null);
+  }, [fresh, icon, projectRef.key]);
   // Native Image decodes neither SVG nor ICO containers.
   const drawable =
     icon && (web || !["image/svg+xml", "image/x-icon"].includes(icon.mimeType));
