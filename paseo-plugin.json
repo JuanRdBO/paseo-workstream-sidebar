@@ -1,10 +1,11 @@
 {
   "id": "workstream-sidebar",
   "name": "Workstream Sidebar",
-  "description": "Your own workspace groups per project, exact-spot drag and drop, and a clean, minimal tree.",
+  "description": "Organize sessions into per-project groups with drag-and-drop ordering and a minimal tree.",
   "icon": "media/icon.png",
   "media": [
     "media/demo.mp4",
+    "media/cover.png",
     "media/sidebar-preview.png"
   ],
   "requirements": {

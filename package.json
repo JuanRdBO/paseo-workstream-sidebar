@@ -1,6 +1,6 @@
 {
   "name": "workstream-sidebar",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "Paseo sidebar view with your own workspace groups per project, exact-spot drag and drop, and a clean, minimal tree.",
   "license": "MIT",
   "type": "module",
