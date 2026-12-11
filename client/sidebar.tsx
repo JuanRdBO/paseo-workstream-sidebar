@@ -51,6 +51,8 @@ import {
   type SidebarCtx,
 } from "./parts";
 import { useWeb } from "./web";
+import { archiveWorkspace, confirmArchive } from "./archive";
+import { canDropRow, insertAt, moveProject, rowDropEffect, sortByOrder } from "./order";
 
 // Buckets: "pinned", "overnight", "group:<id>", "loose:<projectKey>" (ungrouped).
 const SETTLE_MS = 2500;
@@ -175,9 +177,11 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
   const update = (change: (layout: Layout) => Layout) => {
     host.update((h) => {
       const next = change({ ...h, collapsed: layout.collapsed });
-      return next.groupsByProject === h.groupsByProject && next.rowOrderByBucket === h.rowOrderByBucket
+      return next.groupsByProject === h.groupsByProject &&
+        next.rowOrderByBucket === h.rowOrderByBucket &&
+        next.projectOrder === h.projectOrder
         ? h
-        : { groupsByProject: next.groupsByProject, rowOrderByBucket: next.rowOrderByBucket };
+        : { groupsByProject: next.groupsByProject, rowOrderByBucket: next.rowOrderByBucket, projectOrder: next.projectOrder };
     });
     device.update((d) => {
       const next = change({ ...shared, collapsed: d.collapsed });
@@ -193,7 +197,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     if (!h || !d || (d.groupsByProject === undefined && d.rowOrderByBucket === undefined)) return;
     const legacy = !isEmpty(d.groupsByProject) || !isEmpty(d.rowOrderByBucket);
     if (legacy && isEmpty(h.groupsByProject) && isEmpty(h.rowOrderByBucket))
-      host.update(() => ({ groupsByProject: d.groupsByProject ?? {}, rowOrderByBucket: d.rowOrderByBucket ?? {} }));
+      host.update((h) => ({ ...h, groupsByProject: d.groupsByProject ?? {}, rowOrderByBucket: d.rowOrderByBucket ?? {} }));
     else device.update(({ collapsed }) => ({ collapsed }));
   }, [host.stored, device.stored]);
   const settings = [hostSettings, deviceSettings].find(
@@ -254,7 +258,9 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
           : group && groupProject.get(group) === w.project.key
             ? `group:${group}`
             : `loose:${w.project.key}`;
-      return group ? [bucket, `meta:${group}`] : bucket;
+      // "meta:night" lists pinned rows that would land in Overnight once unpinned.
+      const extra = [...(group ? [`meta:${group}`] : []), ...(w.pinnedAt && overnight ? ["meta:night"] : [])];
+      return extra.length ? [bucket, ...extra] : bucket;
     },
   });
   const liveLists = useMemo(
@@ -270,7 +276,10 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     [buckets, layout.rowOrderByBucket],
   );
   const lists: ReadonlyMap<string, readonly WorkspaceRef[]> = cached?.lists ?? liveLists;
-  const projects = cached?.projects ?? projectGroups.flatMap((group) => group.items.slice(0, 1));
+  const projects = sortByOrder(
+    cached?.projects ?? projectGroups.flatMap((group) => group.items.slice(0, 1)),
+    layout.projectOrder,
+  );
 
   const act = (promise: Promise<unknown>) =>
     void promise.catch((error: unknown) =>
@@ -281,12 +290,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
   // Keys being checked or archived; a second click on the same workspace does nothing.
   const busy = useRef(new Set<string>());
   const [confirm, setConfirm] = useState<ArchiveRisk | null>(null);
-  const [archiving, setArchiving] = useState(false);
-  const archiveNow = (w: PluginWorkspaceSnapshot) =>
-    paseo.workspaces
-      .ref(w.ref)
-      .archive()
-      .catch((error: unknown) => toast.error(error instanceof Error ? error.message : String(error)));
+  const archiveNow = (w: PluginWorkspaceSnapshot) => archiveWorkspace(() => paseo.workspaces.ref(w.ref).archive(), toast);
   const requestArchive = async (w: PluginWorkspaceSnapshot) => {
     const key = w.ref.key;
     if (busy.current.has(key)) return;
@@ -309,18 +313,13 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       busy.current.delete(key);
     }
   };
-  const confirmArchive = async () => {
+  const confirmRisky = () => {
     const w = confirm?.w;
-    if (!w || busy.current.has(w.ref.key)) return;
+    if (!w || busy.current.has(w.ref.key)) return setConfirm(null);
     busy.current.add(w.ref.key);
-    setArchiving(true);
-    try {
-      await archiveNow(w);
-    } finally {
-      busy.current.delete(w.ref.key);
-      setArchiving(false);
-      setConfirm(null);
-    }
+    void confirmArchive(() => setConfirm(null), () => paseo.workspaces.ref(w.ref).archive(), toast).finally(() =>
+      busy.current.delete(w.ref.key),
+    );
   };
   const setGroup = (ref: WorkspaceRef, bucket: string) =>
     act(
@@ -328,6 +327,14 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         .ref(ref)
         .setMetadata({ workstreamGroup: bucket.startsWith("group:") ? bucket.slice(6) : null }),
     );
+  // Pin on a drop into Pinned. Out of Pinned, set the group first so the row never shows in its old one.
+  const applyRowDrop = (ref: WorkspaceRef, from: string, to: string) => {
+    const { pin, group } = rowDropEffect(from, to);
+    const ws = paseo.workspaces.ref(ref);
+    if (pin === true) return act(ws.setPinned(true));
+    if (group === undefined) return;
+    act(ws.setMetadata({ workstreamGroup: group }).then(() => (pin === false ? ws.setPinned(false) : undefined)));
+  };
   const place = (bucket: string, keys: string[]) =>
     update((l) => ({
       ...l,
@@ -448,7 +455,8 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       ]),
     dragStart: (next) => {
       if (cached) return;
-      dragRef.current = next;
+      dragRef.current =
+        next.kind === "row" ? { ...next, night: lists.get("meta:night")?.some((item) => item.key === next.key) } : next;
       overRef.current = null;
       // Re-render after the browser has captured the drag image; DOM changes in dragstart cancel it.
       setTimeout(() => setDrag(dragRef.current), 0);
@@ -456,11 +464,14 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     dragOver: (next) => {
       const current = dragRef.current;
       if (!current) return false;
+      // Projects drop on projects, groups on groups of their project, rows on row buckets.
       const project = projectOf(next.bucket);
       const accepted =
-        current.kind === "group"
-          ? next.key === null && next.bucket.startsWith("group:") && project === current.project
-          : next.bucket === current.bucket || (current.project !== null && project === current.project);
+        current.kind === "project"
+          ? next.key === null && next.bucket.startsWith("project:")
+          : current.kind === "group"
+            ? next.key === null && next.bucket.startsWith("group:") && project === current.project
+            : canDropRow(current, { bucket: next.bucket, project });
       if (!accepted) return false;
       const prev = overRef.current;
       if (!prev || prev.bucket !== next.bucket || prev.key !== next.key || prev.after !== next.after) {
@@ -474,6 +485,16 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       const target = overRef.current;
       endDrag();
       if (!current || !target) return false;
+      if (current.kind === "project") {
+        const targetKey = target.bucket.slice(8);
+        const shown = projects.map((ref) => ref.key);
+        if (targetKey !== current.key)
+          update((l) => ({
+            ...l,
+            projectOrder: moveProject(shown, l.projectOrder, current.key, targetKey, target.after),
+          }));
+        return true;
+      }
       if (current.kind === "group") {
         const targetId = target.bucket.slice(6);
         if (targetId !== current.key)
@@ -487,11 +508,8 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         return true;
       }
       if (target.key === current.key) return true;
-      const keys = keysOf(target.bucket, current.key);
-      const at = target.key ? keys.indexOf(target.key) : -1;
-      keys.splice(at < 0 ? keys.length : at + (target.after ? 1 : 0), 0, current.key);
-      place(target.bucket, keys);
-      if (target.bucket !== current.bucket) setGroup(current.ref, target.bucket);
+      place(target.bucket, insertAt(keysOf(target.bucket, current.key), current.key, target.key, target.after));
+      applyRowDrop(current.ref, current.bucket, target.bucket);
       return true;
     },
     dragEnd: endDrag,
@@ -587,9 +605,8 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       <Menu menu={menu} setMenu={setMenu} />
       <ConfirmArchive
         risk={confirm}
-        archiving={archiving}
         onCancel={() => setConfirm(null)}
-        onConfirm={() => void confirmArchive()}
+        onConfirm={confirmRisky}
       />
     </Ctx.Provider>
   );
@@ -611,15 +628,27 @@ function Project({
   const project = useProject(projectRef);
   const key = projectRef.key;
   const name = project?.displayName ?? c.cached?.names.get(key);
-  const ref = useWeb({ onContextMenu: c.cached ? undefined : (at) => c.openMenu(at, c.projectMenu(projectRef)) });
+  const web = view.layout.platform === "web";
+  // The header (not the +) drags the project; the whole section is the drop target.
+  const ref = useWeb({
+    draggable: web && !c.cached,
+    onContextMenu: c.cached ? undefined : (at) => c.openMenu(at, c.projectMenu(projectRef)),
+    onDragStart: () => c.dragStart({ kind: "project", key }),
+    onDragEnd: c.dragEnd,
+  });
+  const sectionRef = useWeb({
+    onDragOver: (y, top, height) => c.dragOver({ bucket: `project:${key}`, key: null, after: y > top + height / 2 }),
+    onDrop: c.drop,
+  });
   const { hovered, hoverProps } = useHover(c.drag !== null || c.menuOpen);
   const groups = layout.groupsByProject[key] ?? [];
   const loose = lists.get(`loose:${key}`) ?? [];
   const adding = c.editing?.kind === "new" && c.editing.project === key;
   if (name === undefined || (!groups.length && !loose.length && !adding)) return null;
   const collapsed = c.collapsed.has(`project:${key}`);
+  const line = c.drag?.kind === "project" && c.over?.bucket === `project:${key}` ? c.over.after : null;
   return (
-    <View style={divider && s.projectSection}>
+    <View ref={sectionRef} style={[divider && s.projectSection, c.drag?.kind === "project" && c.drag.key === key && s.dragging]}>
       {divider ? <View style={s.divider} /> : null}
       {/* The + is a sibling of the toggle, so pressing it never collapses the project. */}
       <View style={s.projectHeader}>
@@ -628,9 +657,7 @@ function Project({
           accessibilityRole="button"
           accessibilityLabel={`Toggle ${name}`}
           onPress={() => c.toggle(`project:${key}`)}
-          onLongPress={
-            view.layout.platform === "web" || c.cached ? undefined : () => c.openMenu(null, c.projectMenu(projectRef))
-          }
+          onLongPress={web || c.cached ? undefined : () => c.openMenu(null, c.projectMenu(projectRef))}
           {...hoverProps}
           style={[s.project, s.projectToggle]}
         >
@@ -678,6 +705,7 @@ function Project({
           />
         </View>
       </Collapsible>
+      {line === null ? null : <View style={[s.line, line ? s.projectLineAfter : s.projectLineBefore]} />}
     </View>
   );
 }

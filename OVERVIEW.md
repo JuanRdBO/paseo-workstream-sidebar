@@ -3,7 +3,7 @@ Workstream Sidebar is a minimal sidebar view that lets you sort each project's w
 ## Why use it
 
 - **Your own groups.** Make named groups inside any project, like `frontend`, `api` or `archive`, and file workspaces into them. Collapse a group to hide it.
-- **Drag and drop.** On desktop, drag a workspace to the exact spot you want, or onto another group of the same project. Drag group headers to reorder groups.
+- **Drag and drop.** On desktop, drag a workspace to the exact spot you want, or onto another group of the same project. Drop it on Pinned to pin it, or drag a pinned one back into its project to unpin it. Drag group headers to reorder groups, and project headers to reorder projects.
 - **Minimal design.** A clean indented tree: no boxes, hairlines only between projects, quiet timestamps, and status dots in Paseo's own colors.
 
 ## Also included
@@ -25,7 +25,7 @@ The iOS and Android apps cannot draw SVG project icons. If `rsvg-convert` (from 
 ## Data and permissions
 
 - A workspace's group is stored in its `workstreamGroup` metadata.
-- Group names and row order are stored on the host, so every app connected to it shows the same layout. Collapsed sections are stored on each device.
+- Group names, row order and project order are stored on the host, so every app connected to it shows the same layout. Collapsed sections are stored on each device.
 - Each device also keeps a local copy of the last sidebar it showed (titles, status, groups and small project icons) for instant cold starts. It never leaves the device.
 - To show project icons, the daemon reads Paseo's project list and searches each registered project folder for an icon file, as the built-in sidebar does. The plugin reads these files and never writes them.
 - For mobile clients, the daemon may run `rsvg-convert` or `resvg` without a shell, with a 3-second timeout, on a temporary copy of an SVG project icon. The copy is deleted right after.

@@ -1,6 +1,6 @@
 {
   "name": "workstream-sidebar",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "Paseo sidebar view with your own workspace groups per project, exact-spot drag and drop, and a clean, minimal tree.",
   "license": "MIT",
   "type": "module",
@@ -23,7 +23,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test client/cache.test.ts"
+    "test": "node --test client/cache.test.ts client/archive.test.ts client/order.test.ts"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.20.1",

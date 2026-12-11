@@ -4,12 +4,16 @@ import { z } from "zod";
 const groups = z.record(z.string(), z.array(z.object({ id: z.string(), name: z.string() })));
 const order = z.record(z.string(), z.array(z.string()));
 
-/** Groups and row order, shared by every client of this host (Mac, iPhone, iPad). */
+/** Groups, row order and project order, shared by every client of this host (Mac, iPhone, iPad). */
 export const hostLayoutSettings = defineSettings({
   id: "workstream-layout-host",
   scope: "host",
   version: 1,
-  schema: z.object({ groupsByProject: groups.default({}), rowOrderByBucket: order.default({}) }),
+  schema: z.object({
+    groupsByProject: groups.default({}),
+    rowOrderByBucket: order.default({}),
+    projectOrder: z.array(z.string()).default([]),
+  }),
 });
 
 /**

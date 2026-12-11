@@ -17,14 +17,14 @@ Then pick the **Workstreams** view in the Paseo sidebar. Requires Paseo 0.20.0 o
 ## Why use it
 
 - **Your own groups.** Make named groups inside any project, like `frontend`, `api` or `archive`, and file workspaces into them. Collapse a group to hide it.
-- **Drag and drop.** Drag a workspace to the exact spot you want, or onto another group. Drag group headers to reorder groups.
+- **Drag and drop.** Drag a workspace to the exact spot you want, onto another group, or onto Pinned. Drag group and project headers to reorder them.
 - **Minimal design.** A clean indented tree: no boxes, hairlines only between projects, quiet timestamps, and status dots in Paseo's own colors.
 
 Also:
 
 - **Pinned** keeps pinned workspaces at the top.
 - **Right-click** (long-press on touch) to pin, rename, move, archive, and manage groups.
-- **Synced layout.** Groups and order follow you across desktop and mobile apps on the same host.
+- **Synced layout.** Groups, row order and project order follow you across desktop and mobile apps on the same host.
 - **Real project icons**, the same as Paseo's built-in sidebar.
 - **New workspace** from the **+** on each project header.
 - **Safe archive.** On desktop, hover a workspace for an archive button. Archiving a workspace with uncommitted files or unmerged commits asks first.
@@ -44,12 +44,13 @@ Right-click (long-press on touch):
 Drag and drop (desktop):
 
 - Drag a workspace to reorder it, or drop it on another group of the same project to move it.
-- Drag a group header to reorder groups.
+- Drop a workspace on Pinned to pin it at that spot; drag a pinned workspace into a group or the ungrouped area of its own project to unpin it there.
+- Drag a group header to reorder groups, or a project header to reorder projects.
 
 ## Where data lives
 
 - Group membership: the workspace's `workstreamGroup` metadata.
-- Group names and row order: host plugin settings, shared by every app on that host (desktop, iPhone, iPad).
+- Group names, row order and project order: host plugin settings, shared by every app on that host (desktop, iPhone, iPad).
 - Collapsed sections: per-device plugin settings.
 - Cold-start cache: the last sidebar shown (titles, status, groups, small project icons), in a per-device plugin settings document and, on web and desktop, a `localStorage` copy without icons. Rows from the cache open on click; menus, drag and the **+** wait for live data. A disconnect never clears it.
 - Project icons: read-only lookup of Paseo's `projects/projects.json` and the registered project folders. The client only sends a project ID; the daemon resolves the folder.

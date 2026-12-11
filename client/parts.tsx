@@ -23,11 +23,18 @@ import {
 import type { PluginWorkspaceSnapshot, WorkspaceIndicator } from "@getpaseo/plugin";
 import type { CachedRow } from "../shared/settings";
 import { ago, overnightStatus, type Icon as CachedIcon } from "./cache";
+import { canDropRow } from "./order";
 import { menuShadow, useWeb } from "./web";
 
+/**
+ * `project` is the workspace's own project for rows, and the owning project for groups. `night`
+ * marks a pinned row that would show in Overnight once unpinned (set by the sidebar).
+ */
 export type Drag =
-  | { kind: "row"; key: string; ref: WorkspaceRef; bucket: string; project: string | null }
-  | { kind: "group"; key: string; bucket: string; project: string };
+  | { kind: "row"; key: string; ref: WorkspaceRef; bucket: string; project: string; night?: boolean }
+  | { kind: "group"; key: string; bucket: string; project: string }
+  | { kind: "project"; key: string };
+/** `bucket` is a row bucket, or "project:<key>" while a project header is dragged. */
 export interface Over {
   bucket: string;
   key: string | null;
@@ -108,12 +115,10 @@ export function archiveMessage(r: ArchiveRisk): string {
 /** Centered confirm. Escape (onRequestClose) and the backdrop cancel. */
 export function ConfirmArchive({
   risk,
-  archiving,
   onCancel,
   onConfirm,
 }: {
   risk: ArchiveRisk | null;
-  archiving: boolean;
   onCancel(): void;
   onConfirm(): void;
 }) {
@@ -133,10 +138,8 @@ export function ConfirmArchive({
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityState={{ disabled: archiving }}
-              disabled={archiving}
               onPress={onConfirm}
-              style={({ pressed }) => [s.button, s.buttonDanger, (pressed || archiving) && s.buttonPressed]}
+              style={({ pressed }) => [s.button, s.buttonDanger, pressed && s.buttonPressed]}
             >
               <Text style={s.buttonDangerText}>Archive anyway</Text>
             </Pressable>
@@ -333,7 +336,6 @@ export function InlineInput({
 interface RowProps {
   item: WorkspaceRef;
   bucket: string;
-  project: string | null;
   agents: number;
   /** Left padding: 24 inside a group, 16 elsewhere. */
   indent: number;
@@ -351,7 +353,6 @@ function RowBody({
   w,
   cached,
   bucket,
-  project,
   agents,
   indent,
 }: RowProps & { w: PluginWorkspaceSnapshot | null; cached: CachedRow | null }) {
@@ -369,7 +370,7 @@ function RowBody({
     onContextMenu: w ? menu : undefined,
     onHover: setHovered,
     onDragStart: () => {
-      if (w) c.dragStart({ kind: "row", key, ref: w.ref, bucket, project });
+      if (w) c.dragStart({ kind: "row", key, ref: w.ref, bucket, project: w.project.key });
     },
     onDragOver: (y, top, height) => c.dragOver({ bucket, key, after: y > top + height / 2 }),
     onDrop: c.drop,
@@ -481,7 +482,7 @@ export function Section({
   });
   const { hovered, hoverProps } = useHover(c.drag !== null || c.menuOpen);
   const dropZone = !header && !items.length;
-  if (dropZone && !(c.drag?.kind === "row" && project !== null && c.drag.project === project))
+  if (dropZone && !(c.drag?.kind === "row" && project !== null && canDropRow(c.drag, { bucket, project })))
     return null;
   const overHere = c.over?.bucket === bucket && c.over.key === null;
   const groupLine = c.drag?.kind === "group" && overHere ? c.over?.after : undefined;
@@ -492,7 +493,6 @@ export function Section({
       key={item.key}
       item={item}
       bucket={bucket}
-      project={project}
       agents={agents?.get(`running:${item.key}`) ?? 0}
       indent={indent}
     />
@@ -774,6 +774,9 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
     sectionLineBefore: { top: -5, left: 26, right: 18 },
     sectionLineAfter: { bottom: -5, left: 26, right: 18 },
     sectionLineEnd: { bottom: -1, right: 18 },
+    // Project sections sit 8px apart; both lines land on the divider between them.
+    projectLineBefore: { top: -1, left: 10, right: 10 },
+    projectLineAfter: { bottom: -9, left: 10, right: 10 },
     empty: { color: c.foregroundMuted, fontSize: touch ? 13 : 12, height: touch ? 44 : 28, lineHeight: touch ? 44 : 28, paddingLeft: 46 },
     dropStrip: {
       height: 26,

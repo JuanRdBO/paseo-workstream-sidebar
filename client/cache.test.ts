@@ -40,6 +40,7 @@ function sample(icons: Record<string, { data: string; mimeType: string } | null>
   const hostLayout: HostLayout = {
     groupsByProject: { [app.ref.key]: [{ id: "g1", name: "Bugs" }] },
     rowOrderByBucket: { "group:g1": [`${HOST}:b`, `${HOST}:a`] },
+    projectOrder: [web.ref.key, app.ref.key],
   };
   const ws = [
     workspace("pin", { title: "Pinned one", pinnedAt: "2026-12-09T00:00:00.000Z" }),
@@ -182,7 +183,7 @@ test("sameCachePayload ignores savedAt only", () => {
 
 test("hydration: cold start, live before host settings, live ready, confirmed empty", () => {
   const cache: SidebarCache = sample();
-  const live: HostLayout = { groupsByProject: {}, rowOrderByBucket: { pinned: ["x"] } };
+  const live: HostLayout = { groupsByProject: {}, rowOrderByBucket: { pinned: ["x"] }, projectOrder: [] };
   const base = {
     liveEmpty: true,
     hasProjects: false,
