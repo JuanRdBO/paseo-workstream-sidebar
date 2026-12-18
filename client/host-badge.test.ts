@@ -175,42 +175,23 @@ test("every Paseo host icon maps to its glyph; unset and unknown draw a server",
   };
   for (const [icon, glyph] of Object.entries(expected)) assert.equal(hostGlyph(icon), glyph, icon);
   for (const icon of [null, undefined, "", "toaster", "toString", "__proto__"]) assert.equal(hostGlyph(icon), "Server", String(icon));
-  // Auto icon falls back to detected machineKind before "Server"; an explicit icon still wins.
-  assert.equal(hostGlyph(null, "cloud"), "Cloud");
-  assert.equal(hostGlyph("terminal", "cloud"), "Terminal");
-  assert.equal(hostGlyph("unknown", "laptop"), "Laptop");
-  assert.equal(hostGlyph(null, "unknown"), "Server");
-  const autoMap = remoteHostBadges({
-    hosts: [{ serverId: "mac", label: "Mac" }, { serverId: "box", label: "joan-dev-box" }],
-    registry: parseRegistry(JSON.stringify([{ serverId: "mac" }, { serverId: "box", appearance: { color: "none" } }])),
-    desktopServerId: "mac",
-    machineKinds: new Map([["box", "cloud"]]),
-    dark: true,
-    muted: MUTED,
-  });
-  assert.equal(autoMap.get("box")?.glyph, "Cloud");
 });
 
-const phone = (hosts: { serverId: string; label: string }[], registry: unknown[], kinds: [string, string][] = []) =>
+const phone = (hosts: { serverId: string; label: string }[], registry: unknown[]) =>
   remoteHostBadges({
     hosts,
     registry: parseRegistry(json(registry)),
     desktopServerId: null,
-    machineKinds: new Map(kinds),
     noLocalHost: true,
     dark: true,
     muted: MUTED,
   });
 
 test("on a phone every host is another machine, so all of them get a badge", () => {
-  const map = phone(
-    [{ serverId: "mac", label: "MacBook" }, { serverId: "box", label: "joan-dev-box" }],
-    [],
-    [["mac", "laptop"], ["box", "cloud"]],
-  );
+  const map = phone([{ serverId: "mac", label: "MacBook" }, { serverId: "box", label: "joan-dev-box" }], []);
   assert.deepEqual(Object.fromEntries(map), {
-    mac: { glyph: "Laptop", color: MUTED, label: "MacBook" },
-    box: { glyph: "Cloud", color: MUTED, label: "joan-dev-box" },
+    mac: { glyph: "Server", color: MUTED, label: "MacBook" },
+    box: { glyph: "Server", color: MUTED, label: "joan-dev-box" },
   });
   // A saved loopback host is the desktop's own entry, not the phone: it still gets a badge.
   const saved = phone([], [{ serverId: "mac", connections: [tcp("localhost:6767")] }, { serverId: "box" }]);
@@ -218,18 +199,18 @@ test("on a phone every host is another machine, so all of them get a badge", () 
 });
 
 test("on a phone with a single host there are no badges", () => {
-  assert.equal(phone([{ serverId: "mac", label: "MacBook" }], [], [["mac", "laptop"]]).size, 0);
+  assert.equal(phone([{ serverId: "mac", label: "MacBook" }], []).size, 0);
   assert.equal(phone([{ serverId: "mac", label: "MacBook" }], [{ serverId: "mac", appearance: { icon: "cloud" } }]).size, 0);
 });
 
-test("on a phone a saved icon and color win, and detected kinds fill the rest", () => {
+test("on a phone saved icons and colors apply; unset ones fall back to Server and muted", () => {
   const map = phone(
-    [{ serverId: "mac", label: "MacBook" }, { serverId: "box", label: "joan-dev-box" }],
-    [{ serverId: "mac", appearance: { icon: "terminal", color: "violet" } }, { serverId: "box", appearance: { color: "teal" } }],
-    [["mac", "laptop"], ["box", "cloud"]],
+    [{ serverId: "mac", label: "MacBook" }, { serverId: "box", label: "joan-dev-box" }, { serverId: "pi", label: "Pi" }],
+    [{ serverId: "mac", appearance: { icon: "laptop", color: "violet" } }, { serverId: "box", appearance: { color: "teal" } }],
   );
-  assert.deepEqual(map.get("mac"), { glyph: "Terminal", color: "#a392d5", label: "MacBook" });
-  assert.deepEqual(map.get("box"), { glyph: "Cloud", color: "#6cacab", label: "joan-dev-box" });
+  assert.deepEqual(map.get("mac"), { glyph: "Laptop", color: "#a392d5", label: "MacBook" });
+  assert.deepEqual(map.get("box"), { glyph: "Server", color: "#6cacab", label: "joan-dev-box" });
+  assert.deepEqual(map.get("pi"), { glyph: "Server", color: MUTED, label: "Pi" });
 });
 
 test("host colors follow Paseo's palette for dark and light themes", () => {

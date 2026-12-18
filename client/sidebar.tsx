@@ -5,7 +5,6 @@ import * as ReactNative from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import {
-  getPaseoClient,
   useAgents,
   usePaseo,
   useProject,
@@ -175,13 +174,15 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
   const raw = useRef<string | null>(null);
   const mounted = useRef(true);
   useEffect(
-    () => () => {
-      mounted.current = false;
+    () => {
+      // StrictMode runs effects twice; the second run must undo the first cleanup.
+      mounted.current = true;
+      return () => {
+        mounted.current = false;
+      };
     },
     [],
   );
-  const hostsRef = useRef(hosts);
-  hostsRef.current = hosts;
   const [registry, setRegistry] = useState<RegistryHost[]>([]);
   // Settled once the desktop shell answered (or failed); web and mobile have no shell to ask.
   const [desktop, setDesktop] = useState(() => ({ settled: !dom.paseoDesktop?.invoke, id: null as string | null }));
@@ -219,65 +220,38 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
           setDesktop((current) => (current.settled && current.id === id ? current : { settled: true, id }));
       });
   }, []);
-  const hostsKey = JSON.stringify(hosts.map((h) => [h.serverId, h.label, h.status]));
-  // Auto-detected machine kinds ("cloud", "laptop", ...) from each online host's serverInfo,
-  // remembered across brief disconnects so "Auto" host icons match Paseo's HostBadge.
-  const machineKindsRef = useRef<Map<string, string>>(new Map());
-  const readMachineKinds = useCallback(() => {
-    let changed = false;
-    for (const h of hostsRef.current) {
-      if (h.status !== "online") continue;
-      try {
-        const api = getPaseoClient(h.serverId) as {
-          getLastServerInfoMessage?(): { machineKind?: string | null } | null;
-        };
-        const kind = api.getLastServerInfoMessage?.()?.machineKind?.trim();
-        if (kind && machineKindsRef.current.get(h.serverId) !== kind) {
-          machineKindsRef.current.set(h.serverId, kind);
-          changed = true;
-        }
-      } catch {
-        // Host disconnected between snapshot and read; keep any remembered kind.
-      }
-    }
-    return changed;
-  }, []);
-  const [kindsVersion, setKindsVersion] = useState(0);
-  const refreshAll = useCallback(() => {
-    refresh();
-    if (readMachineKinds()) setKindsVersion((v) => v + 1);
-  }, [refresh, readMachineKinds]);
-  useEffect(refreshAll, [hostsKey, refreshAll]);
+  const hostsKey = JSON.stringify(hosts.map((h) => [h.serverId, h.label]));
+  useEffect(refresh, [hostsKey, refresh]);
   useEffect(() => {
     const doc = dom.document;
     const onFocus = () => {
-      refreshAll();
+      refresh();
       askDesktop();
     };
     const onVisible = () => {
-      if (!doc?.hidden) refreshAll();
+      if (!doc?.hidden) refresh();
     };
     askDesktop();
     // Any storage key: the raw-string check makes other keys a no-op.
     dom.addEventListener?.("focus", onFocus);
-    dom.addEventListener?.("storage", refreshAll);
+    dom.addEventListener?.("storage", refresh);
     doc?.addEventListener?.("visibilitychange", onVisible);
     const app =
       Platform.OS === "web"
         ? null
         : AppState.addEventListener("change", (state) => {
-            if (state === "active") refreshAll();
+            if (state === "active") refresh();
           });
     return () => {
       dom.removeEventListener?.("focus", onFocus);
-      dom.removeEventListener?.("storage", refreshAll);
+      dom.removeEventListener?.("storage", refresh);
       doc?.removeEventListener?.("visibilitychange", onVisible);
       app?.remove();
     };
-  }, [refreshAll, askDesktop]);
+  }, [refresh, askDesktop]);
   const rootRef = useWeb({
     onHover: (on) => {
-      if (on) refreshAll();
+      if (on) refresh();
     },
   });
   const hostBadges = useMemo(
@@ -286,13 +260,12 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
         hosts,
         registry,
         desktopServerId: desktop.id,
-        machineKinds: machineKindsRef.current,
         pending: !desktop.settled,
         noLocalHost,
         dark,
         muted,
       }),
-    [hostsKey, registry, desktop, kindsVersion, dark, muted, noLocalHost],
+    [hostsKey, registry, desktop, dark, muted, noLocalHost],
   );
   return { hostBadges, rootRef };
 }
