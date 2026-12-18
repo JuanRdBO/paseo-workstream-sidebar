@@ -3,6 +3,7 @@ import { Animated, Image, Platform, Pressable, Text, View } from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import {
+  getPaseoClient,
   useAgents,
   usePaseo,
   useProject,
@@ -160,36 +161,72 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
         setDesktop((current) => (current.settled && current.id === id ? current : { settled: true, id }));
       });
   }, []);
-  const hostsKey = JSON.stringify(hosts.map((h) => [h.serverId, h.label]));
-  useEffect(refresh, [hostsKey]);
+  const hostsKey = JSON.stringify(hosts.map((h) => [h.serverId, h.label, h.status]));
+  // Auto-detected machine kinds ("cloud", "laptop", ...) from each online host's serverInfo,
+  // remembered across brief disconnects so "Auto" host icons match Paseo's HostBadge.
+  const machineKindsRef = useRef<Map<string, string>>(new Map());
+  const readMachineKinds = useCallback(() => {
+    let changed = false;
+    for (const h of hosts) {
+      if (h.status !== "online") continue;
+      try {
+        const api = getPaseoClient(h.serverId) as {
+          getLastServerInfoMessage?(): { machineKind?: string | null } | null;
+        };
+        const kind = api.getLastServerInfoMessage?.()?.machineKind?.trim();
+        if (kind && machineKindsRef.current.get(h.serverId) !== kind) {
+          machineKindsRef.current.set(h.serverId, kind);
+          changed = true;
+        }
+      } catch {
+        // Host disconnected between snapshot and read; keep any remembered kind.
+      }
+    }
+    return changed;
+  }, [hosts]);
+  const [kindsVersion, setKindsVersion] = useState(0);
+  const refreshAll = useCallback(() => {
+    refresh();
+    if (readMachineKinds()) setKindsVersion((v) => v + 1);
+  }, [refresh, readMachineKinds]);
+  useEffect(refreshAll, [hostsKey, refreshAll]);
   useEffect(() => {
     const doc = dom.document;
     const onFocus = () => {
-      refresh();
+      refreshAll();
       askDesktop();
     };
     const onVisible = () => {
-      if (!doc?.hidden) refresh();
+      if (!doc?.hidden) refreshAll();
     };
     askDesktop();
     // Any storage key: the raw-string check makes other keys a no-op.
     dom.addEventListener?.("focus", onFocus);
-    dom.addEventListener?.("storage", refresh);
+    dom.addEventListener?.("storage", refreshAll);
     doc?.addEventListener?.("visibilitychange", onVisible);
     return () => {
       dom.removeEventListener?.("focus", onFocus);
-      dom.removeEventListener?.("storage", refresh);
+      dom.removeEventListener?.("storage", refreshAll);
       doc?.removeEventListener?.("visibilitychange", onVisible);
     };
-  }, [refresh, askDesktop]);
+  }, [refreshAll, askDesktop]);
   const rootRef = useWeb({
     onHover: (on) => {
-      if (on) refresh();
+      if (on) refreshAll();
     },
   });
   const hostBadges = useMemo(
-    () => remoteHostBadges({ hosts, registry, desktopServerId: desktop.id, pending: !desktop.settled, dark, muted }),
-    [hostsKey, registry, desktop, dark, muted],
+    () =>
+      remoteHostBadges({
+        hosts,
+        registry,
+        desktopServerId: desktop.id,
+        machineKinds: machineKindsRef.current,
+        pending: !desktop.settled,
+        dark,
+        muted,
+      }),
+    [hostsKey, registry, desktop, kindsVersion, dark, muted],
   );
   return { hostBadges, rootRef };
 }

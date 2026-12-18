@@ -56,7 +56,13 @@ const LIGHT: Record<string, string> = {
   blue: "#39649e",
 };
 
-export const hostGlyph = (icon: string | null | undefined) => (icon && Object.hasOwn(GLYPHS, icon) ? GLYPHS[icon]! : "Server");
+const validGlyph = (icon: string | null | undefined) => {
+  const key = icon?.trim();
+  return key && Object.hasOwn(GLYPHS, key) ? GLYPHS[key]! : null;
+};
+/** Chosen icon, else the host's detected machine kind, else "Server". */
+export const hostGlyph = (icon: string | null | undefined, detectedMachineKind?: string | null) =>
+  validGlyph(icon) ?? validGlyph(detectedMachineKind) ?? "Server";
 /** "none", unset and unknown colors use the theme's muted foreground. */
 export const hostColor = (color: string | null | undefined, dark: boolean, muted: string) => {
   const palette = dark ? DARK : LIGHT;
@@ -129,6 +135,7 @@ export function remoteHostBadges(input: {
   hosts: readonly { serverId: string; label: string }[];
   registry: readonly RegistryHost[];
   desktopServerId: string | null;
+  machineKinds?: ReadonlyMap<string, string>;
   pending?: boolean;
   dark: boolean;
   muted: string;
@@ -141,7 +148,7 @@ export function remoteHostBadges(input: {
     if (id === local) continue;
     const saved = input.registry.find((h) => h.serverId === id);
     badges.set(id, {
-      glyph: hostGlyph(saved?.icon),
+      glyph: hostGlyph(saved?.icon, input.machineKinds?.get(id)),
       color: hostColor(saved?.color, input.dark, input.muted),
       label: input.hosts.find((h) => h.serverId === id)?.label || saved?.label || id,
     });

@@ -175,6 +175,20 @@ test("every Paseo host icon maps to its glyph; unset and unknown draw a server",
   };
   for (const [icon, glyph] of Object.entries(expected)) assert.equal(hostGlyph(icon), glyph, icon);
   for (const icon of [null, undefined, "", "toaster", "toString", "__proto__"]) assert.equal(hostGlyph(icon), "Server", String(icon));
+  // Auto icon falls back to detected machineKind before "Server"; an explicit icon still wins.
+  assert.equal(hostGlyph(null, "cloud"), "Cloud");
+  assert.equal(hostGlyph("terminal", "cloud"), "Terminal");
+  assert.equal(hostGlyph("unknown", "laptop"), "Laptop");
+  assert.equal(hostGlyph(null, "unknown"), "Server");
+  const autoMap = remoteHostBadges({
+    hosts: [{ serverId: "mac", label: "Mac" }, { serverId: "box", label: "joan-dev-box" }],
+    registry: parseRegistry(JSON.stringify([{ serverId: "mac" }, { serverId: "box", appearance: { color: "none" } }])),
+    desktopServerId: "mac",
+    machineKinds: new Map([["box", "cloud"]]),
+    dark: true,
+    muted: MUTED,
+  });
+  assert.equal(autoMap.get("box")?.glyph, "Cloud");
 });
 
 test("host colors follow Paseo's palette for dark and light themes", () => {
