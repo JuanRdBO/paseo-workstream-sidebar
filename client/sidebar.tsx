@@ -671,12 +671,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       const sameName = (other: ProjectRef) => others.some((o) => o !== other && nameOf(o) === nameOf(other));
       return [
         { label: "New group", onPress: () => newGroup(ref.key) },
-        members.length > 1
-          ? {
-              label: "New workspace",
-              submenu: members.map((m) => ({ label: hostLabel(m.hostId), onPress: () => view.navigation.openProject(m) })),
-            }
-          : { label: "New workspace", onPress: () => view.navigation.openProject(ref) },
+        { label: "New workspace", onPress: () => view.navigation.openProject(ref) },
         ...(others.length
           ? [
               {
@@ -704,14 +699,6 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
           onPress: () => toggle(`project:${ref.key}`),
         },
       ];
-    },
-    newWorkspace: (ref, at) => {
-      const members = membersOf(ref);
-      if (members.length === 1) return view.navigation.openProject(ref);
-      setMenu({
-        at,
-        items: members.map((m) => ({ label: `New on ${hostLabel(m.hostId)}`, onPress: () => view.navigation.openProject(m) })),
-      });
     },
     canonicalProject: canonical,
     rename: (w, title) => act(paseo.workspaces.ref(w.ref).setTitle(title)),
@@ -936,7 +923,7 @@ function Project({
           <NewWorkspaceButton
             name={name}
             headerHovered={hovered}
-            onPress={(at) => c.newWorkspace(projectRef, at)}
+            onPress={() => view.navigation.openProject(projectRef)}
           />
         )}
       </View>
@@ -985,8 +972,7 @@ function NewWorkspaceButton({
 }: {
   name: string;
   headerHovered: boolean;
-  /** `at`: the click point on desktop; null on touch, where a menu opens as a bottom sheet. */
-  onPress(at: MenuState["at"]): void;
+  onPress(): void;
 }) {
   const c = useCtx();
   const { s, view } = c;
@@ -996,10 +982,7 @@ function NewWorkspaceButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`New workspace in ${name}`}
-      onPress={(e) => {
-        const { pageX: x, pageY: y } = e.nativeEvent;
-        onPress(!touch && Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null);
-      }}
+      onPress={onPress}
       {...hoverProps}
       style={({ pressed }) => [
         s.plus,

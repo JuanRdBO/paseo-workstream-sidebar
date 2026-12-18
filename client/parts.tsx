@@ -72,8 +72,6 @@ export interface SidebarCtx {
   rowMenu(w: PluginWorkspaceSnapshot, bucket: string): MenuItem[];
   groupMenu(project: string, id: string): MenuItem[];
   projectMenu(ref: ProjectRef): MenuItem[];
-  /** Opens "New workspace" for a project; a combined project first asks which host. */
-  newWorkspace(ref: ProjectRef, at: MenuState["at"]): void;
   /** The top-level project a project's rows show under (itself unless combined into another). */
   canonicalProject(projectKey: string): string;
   rename(w: PluginWorkspaceSnapshot, title: string): void;
