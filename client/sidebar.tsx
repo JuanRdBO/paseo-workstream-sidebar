@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Image, Platform, Pressable, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Animated, AppState, Image, Platform, Pressable, Text, View } from "react-native";
+// Namespace import: TurboModuleRegistry is missing on web, where a named import could fail to link.
+import * as ReactNative from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import {
@@ -11,6 +13,7 @@ import {
   useHosts,
   useSettings,
   useWorkspaces,
+  type PluginHostSummary,
   type PluginSidebarViewProps,
   type ProjectRef,
   type WorkspaceRef,
@@ -53,6 +56,15 @@ import {
 import { useWeb } from "./web";
 import { archiveWorkspace, confirmArchive } from "./archive";
 import { canDropRow, insertAt, moveProject, rowDropEffect, sortByOrder } from "./order";
+import {
+  getHostRuntimeStore,
+  isDark,
+  parseRegistry,
+  readRuntimeMachineKinds,
+  remoteHostBadges,
+  REGISTRY_KEY,
+  type RegistryHost,
+} from "./host-badge";
 
 // Buckets: "pinned", "overnight", "group:<id>", "loose:<projectKey>" (ungrouped).
 const SETTLE_MS = 2500;
@@ -107,6 +119,186 @@ function ordered(items: readonly WorkspaceRef[], order: readonly string[] = []) 
   ];
 }
 
+// The plugin typechecks without the DOM library. Declare only what the host badges use.
+interface Listeners {
+  addEventListener?(type: string, listener: () => void): void;
+  removeEventListener?(type: string, listener: () => void): void;
+}
+const dom = globalThis as Listeners & {
+  document?: Listeners & { hidden?: boolean };
+  // Paseo Desktop's IPC bridge; absent on web and mobile.
+  paseoDesktop?: { invoke?(command: string): Promise<{ serverId?: unknown } | null | undefined> };
+};
+
+type Pairs = readonly (readonly [string, string | null])[];
+interface AsyncStorageModule {
+  multiGet?(keys: string[], callback?: (errors: unknown, pairs?: Pairs | null) => void): unknown;
+}
+/**
+ * Paseo's saved hosts on iOS and Android, read straight from React Native's AsyncStorage module.
+ * Null when nothing is saved; undefined when it can't be read. Never throws or rejects.
+ */
+function readNativeRegistry(): Promise<string | null | undefined> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (value: string | null | undefined) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const pick = (pairs: unknown) => {
+      if (!Array.isArray(pairs)) return done(undefined);
+      const value = (pairs as Pairs).find((pair) => Array.isArray(pair) && pair[0] === REGISTRY_KEY)?.[1];
+      done(typeof value === "string" ? value : null);
+    };
+    try {
+      const rn = ReactNative as unknown as {
+        TurboModuleRegistry?: { get?(name: string): unknown };
+        NativeModules?: Record<string, unknown>;
+      };
+      const store = (rn.TurboModuleRegistry?.get?.("RNCAsyncStorage") ??
+        rn.NativeModules?.RNCAsyncStorage ??
+        rn.NativeModules?.AsyncSQLiteDBStorage ??
+        rn.NativeModules?.AsyncLocalStorage) as AsyncStorageModule | null | undefined;
+      if (typeof store?.multiGet !== "function") return done(undefined);
+      // Older modules answer through the callback, newer ones may return a promise.
+      const result = store.multiGet([REGISTRY_KEY], (_errors, pairs) => pick(pairs));
+      if (result && typeof (result as Promise<unknown>).then === "function")
+        (result as Promise<unknown>).then(pick, () => done(undefined));
+    } catch {
+      done(undefined);
+    }
+  });
+}
+
+/**
+ * Badges for rows on other machines, from Paseo's saved host settings. No polling: the registry
+ * is re-read on mount, host changes, window focus, storage events, tab return and when the pointer
+ * enters the sidebar (Paseo's Settings screen edits it in this same window); on iOS and Android,
+ * when the app returns to the foreground. Paseo Desktop names this machine's host; on web a single
+ * host saved with a local connection does; on a phone every host is another machine.
+ */
+function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted: string, noLocalHost: boolean) {
+  const raw = useRef<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(
+    () => {
+      // StrictMode runs effects twice; the second run must undo the first cleanup.
+      mounted.current = true;
+      return () => {
+        mounted.current = false;
+      };
+    },
+    [],
+  );
+  const [registry, setRegistry] = useState<RegistryHost[]>([]);
+  const machineKindsRef = useRef<Map<string, string>>(readRuntimeMachineKinds());
+  const [kindsVersion, setKindsVersion] = useState(0);
+  // Settled once the desktop shell answered (or failed); web and mobile have no shell to ask.
+  const [desktop, setDesktop] = useState(() => ({ settled: !dom.paseoDesktop?.invoke, id: null as string | null }));
+  // Set while a request runs, and for good once the shell names this machine.
+  const asking = useRef(false);
+  const refreshKinds = useCallback(() => {
+    const next = readRuntimeMachineKinds();
+    let changed = false;
+    for (const [id, kind] of next) {
+      if (machineKindsRef.current.get(id) !== kind) {
+        machineKindsRef.current.set(id, kind);
+        changed = true;
+      }
+    }
+    if (changed && mounted.current) setKindsVersion((v) => v + 1);
+  }, []);
+  const refresh = useCallback(() => {
+    refreshKinds();
+    const apply = (next: string | null) => {
+      if (!mounted.current || next === raw.current) return;
+      raw.current = next;
+      setRegistry(parseRegistry(next));
+    };
+    // A failed native read keeps the last registry rather than dropping custom icons.
+    if (Platform.OS !== "web") return void readNativeRegistry().then((next) => next !== undefined && apply(next));
+    let next: string | null = null;
+    try {
+      next = localStore()?.getItem(REGISTRY_KEY) ?? null;
+    } catch {
+      // Unreadable storage reads as no saved hosts.
+    }
+    apply(next);
+  }, [refreshKinds]);
+  // On mount and window focus only, so a failing shell is not asked on every hover.
+  const askDesktop = useCallback(() => {
+    if (asking.current || !dom.paseoDesktop?.invoke) return;
+    asking.current = true;
+    dom.paseoDesktop
+      .invoke("desktop_daemon_status")
+      .then(
+        (status) => (typeof status?.serverId === "string" ? status.serverId.trim() : "") || null,
+        () => null,
+      )
+      .then((id) => {
+        asking.current = id !== null;
+        if (mounted.current)
+          setDesktop((current) => (current.settled && current.id === id ? current : { settled: true, id }));
+      });
+  }, []);
+  const hostsKey = JSON.stringify(hosts.map((h) => [h.serverId, h.label]));
+  useEffect(refresh, [hostsKey, refresh]);
+  useEffect(() => {
+    const doc = dom.document;
+    const onFocus = () => {
+      refresh();
+      askDesktop();
+    };
+    const onVisible = () => {
+      if (!doc?.hidden) refresh();
+    };
+    askDesktop();
+    // Any storage key: the raw-string check makes other keys a no-op.
+    dom.addEventListener?.("focus", onFocus);
+    dom.addEventListener?.("storage", refresh);
+    doc?.addEventListener?.("visibilitychange", onVisible);
+    const app =
+      Platform.OS === "web"
+        ? null
+        : AppState.addEventListener("change", (state) => {
+            if (state === "active") refresh();
+          });
+    // Live updates from Paseo's host runtime store (for Auto-detected machine kinds and Settings edits).
+    const runtimeStore = getHostRuntimeStore();
+    const offHosts = runtimeStore?.subscribeHostList?.(refresh);
+    const offAll = runtimeStore?.subscribeAll?.(refreshKinds);
+    return () => {
+      dom.removeEventListener?.("focus", onFocus);
+      dom.removeEventListener?.("storage", refresh);
+      doc?.removeEventListener?.("visibilitychange", onVisible);
+      app?.remove();
+      if (typeof offHosts === "function") offHosts();
+      if (typeof offAll === "function") offAll();
+    };
+  }, [refresh, refreshKinds, askDesktop]);
+  const rootRef = useWeb({
+    onHover: (on) => {
+      if (on) refresh();
+    },
+  });
+  const hostBadges = useMemo(
+    () =>
+      remoteHostBadges({
+        hosts,
+        registry,
+        desktopServerId: desktop.id,
+        machineKinds: machineKindsRef.current,
+        pending: !desktop.settled,
+        noLocalHost,
+        dark,
+        muted,
+      }),
+    [hostsKey, registry, desktop, kindsVersion, dark, muted, noLocalHost],
+  );
+  return { hostBadges, rootRef };
+}
+
 export function WorkstreamSidebar(view: PluginSidebarViewProps) {
   const paseo = usePaseo();
   const toast = useToast();
@@ -148,7 +340,8 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
   // Cold start: before live workspaces arrive, the cache stands in. Empty for real only while a host
   // is online: once live data was seen and went away (last workspace archived), or host settings
   // stayed ready with nothing live. A disconnect or laptop sleep keeps the cache.
-  const hasOnlineHost = useHosts().some((h) => h.status === "online");
+  const hosts = useHosts();
+  const hasOnlineHost = hosts.some((h) => h.status === "online");
   const liveEmpty = rowGroups.length === 0;
   const hadLiveData = useRef(false);
   if (!liveEmpty) hadLiveData.current = true;
@@ -228,7 +421,14 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     return () => loop.stop();
   }, [pulse]);
   const touch = view.layout.platform !== "web";
-  const s = useMemo(() => makeStyles(view.theme.colors, touch), [view.theme, touch]);
+  const compact = view.layout.compact;
+  const s = useMemo(() => makeStyles(view.theme.colors, touch, compact), [view.theme, touch, compact]);
+  const { hostBadges, rootRef } = useHostBadges(
+    hosts,
+    isDark(view.theme.colors.surface0),
+    view.theme.colors.foregroundMuted,
+    view.layout.platform !== "web",
+  );
 
   const groupProject = new Map(
     Object.entries(layout.groupsByProject).flatMap(([project, groups]) =>
@@ -389,6 +589,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     cached: cached && { rows: cached.rows, names: cached.names },
     cachedIcons,
     rememberIcon,
+    hostBadges,
     view,
     s,
     now,
@@ -562,46 +763,48 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
 
   return (
     <Ctx.Provider value={ctx}>
-      <ScrollView
-        style={s.root}
-        contentContainerStyle={s.content}
-        bounces={false} alwaysBounceVertical={false} overScrollMode="never"
-        showsVerticalScrollIndicator={!touch}
-        showsHorizontalScrollIndicator={false}
-      >
-        {settings ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => void (settings.status === "invalid" ? settings.reset() : settings.reload())}
-          >
-            <Text style={s.notice}>
-              {`${settings.status === "error" || settings.status === "invalid" ? settings.error : settings.saveError} · ${settings.status === "invalid" ? "Reset layout" : "Reload"}`}
-            </Text>
-          </Pressable>
-        ) : null}
-        {pinned.length ? (
-          <Section bucket="pinned" project={null} items={pinned} header={{ title: "Pinned", icon: "Pin" }} first />
-        ) : null}
-        {overnight.length ? (
-          <Section
-            bucket="overnight"
-            project={null}
-            items={overnight}
-            header={{ title: "Overnight", icon: "Moon" }}
-            agents={agentCounts}
-            first={pinned.length === 0}
-          />
-        ) : null}
-        {shownProjects.map((ref, i) => (
-          <Project
-            key={ref.key}
-            projectRef={ref}
-            lists={lists}
-            layout={layout}
-            divider={i > 0 || pinned.length > 0 || overnight.length > 0}
-          />
-        ))}
-      </ScrollView>
+      <View ref={rootRef} style={s.root}>
+        <ScrollView
+          style={s.root}
+          contentContainerStyle={s.content}
+          bounces={false} alwaysBounceVertical={false} overScrollMode="never"
+          showsVerticalScrollIndicator={!touch}
+          showsHorizontalScrollIndicator={false}
+        >
+          {settings ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void (settings.status === "invalid" ? settings.reset() : settings.reload())}
+            >
+              <Text style={s.notice}>
+                {`${settings.status === "error" || settings.status === "invalid" ? settings.error : settings.saveError} · ${settings.status === "invalid" ? "Reset layout" : "Reload"}`}
+              </Text>
+            </Pressable>
+          ) : null}
+          {pinned.length ? (
+            <Section bucket="pinned" project={null} items={pinned} header={{ title: "Pinned", icon: "Pin" }} first />
+          ) : null}
+          {overnight.length ? (
+            <Section
+              bucket="overnight"
+              project={null}
+              items={overnight}
+              header={{ title: "Overnight", icon: "Moon" }}
+              agents={agentCounts}
+              first={pinned.length === 0}
+            />
+          ) : null}
+          {shownProjects.map((ref, i) => (
+            <Project
+              key={ref.key}
+              projectRef={ref}
+              lists={lists}
+              layout={layout}
+              divider={i > 0 || pinned.length > 0 || overnight.length > 0}
+            />
+          ))}
+        </ScrollView>
+      </View>
       <Menu menu={menu} setMenu={setMenu} />
       <ConfirmArchive
         risk={confirm}

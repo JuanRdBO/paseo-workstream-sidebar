@@ -23,6 +23,7 @@ import {
 import type { PluginWorkspaceSnapshot, WorkspaceIndicator } from "@getpaseo/plugin";
 import type { CachedRow } from "../shared/settings";
 import { ago, overnightStatus, type Icon as CachedIcon } from "./cache";
+import { isDark, type RemoteHostBadge } from "./host-badge";
 import { canDropRow } from "./order";
 import { menuShadow, useWeb } from "./web";
 
@@ -83,6 +84,8 @@ export interface SidebarCtx {
   cached: { rows: ReadonlyMap<string, CachedRow>; names: ReadonlyMap<string, string> } | null;
   cachedIcons: Readonly<Record<string, CachedIcon>>;
   rememberIcon(projectKey: string, icon: CachedIcon | null): void;
+  /** Badges for rows on other machines, by host id; rows on this machine have none. */
+  hostBadges: ReadonlyMap<string, RemoteHostBadge>;
 }
 
 /** What the archive confirmation shows; `diff` is the fallback when git could not be read. */
@@ -376,12 +379,15 @@ function RowBody({
     onDrop: c.drop,
     onDragEnd: c.dragEnd,
   });
+  const hostBadge = c.hostBadges.get(w?.ref.hostId ?? item.hostId) ?? null;
+  const badgeRef = useWeb({ title: hostBadge?.label });
   const selected = view.active.workspace?.key === key;
   const line =
     c.drag?.kind === "row" && c.over?.bucket === bucket && c.over.key === key
       ? c.over.after
       : null;
   const title = w ? (w.title ?? w.name) : (cached?.title ?? "");
+  const indicator = w?.indicator ?? (cached?.indicator as WorkspaceIndicator);
   // Desktop hover swaps the time for an archive button; touch keeps the time.
   const archive = w !== null && view.layout.platform === "web" && hovered && !editing;
   const night =
@@ -405,7 +411,16 @@ function RowBody({
         onLongPress={view.layout.platform === "web" || !w ? undefined : () => menu(null)}
         style={[s.rowMain, { paddingLeft: indent }, archive && s.rowMainShort]}
       >
-        <Dot indicator={w?.indicator ?? (cached?.indicator as WorkspaceIndicator)} />
+        {hostBadge ? (
+          <View style={s.lead}>
+            <Dot indicator={indicator} />
+            <View ref={badgeRef} accessibilityLabel={hostBadge.label}>
+              <Icon name={hostBadge.glyph} size={s.hostIconSize} color={hostBadge.color} />
+            </View>
+          </View>
+        ) : (
+          <Dot indicator={indicator} />
+        )}
         {editing && w ? (
           <InlineInput value={title} onSave={(text) => c.rename(w, text)} />
         ) : (
@@ -648,26 +663,19 @@ function MenuRow({ item, onPress }: { item: MenuItem; onPress(): void }) {
 
 export type Styles = ReturnType<typeof makeStyles>;
 
-/** Theme has no appearance flag; read it from the base surface (hex or rgb). */
-function isDark(color: string): boolean {
-  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(color);
-  const rgb = hex ? hex.slice(1).map((v) => parseInt(v, 16)) : color.match(/\d+(\.\d+)?/g)?.slice(0, 3).map(Number);
-  if (!rgb || rgb.length < 3) return true;
-  const [r = 0, g = 0, b = 0] = rgb;
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
-}
-
 /**
  * `touch` (iOS and Android) uses native-size touch targets: 44px rows and menu items, 40px top
  * headers, 36px group headers. Desktop and web keep the compact sizes.
  */
-export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch = false) {
+export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch = false, compact = touch) {
   const dark = isDark(c.surface0);
   // Paseo's statusDotRunning blue, which stays blue whatever the theme's accent is.
   const runningColor = dark ? "#5caaf6" : "#268ae0";
   const sheet = StyleSheet.create({
     root: { flex: 1 },
-    content: { paddingTop: 8, paddingBottom: 16 },
+    // On compact layouts Paseo floats bottom search/settings/+ controls over the sidebar,
+    // without exposing its internal bottom inset to plugins. Reserve matching clearance.
+    content: { paddingTop: 8, paddingBottom: compact ? 144 : 16 },
     notice: { color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 18, paddingBottom: 6 },
     // Clean Indented Tree: hairlines only between top-level sections (inset 18px).
     project: {
@@ -765,6 +773,8 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
       ? { width: 7, height: 7, borderRadius: 3.5, marginHorizontal: 3 }
       : { width: 6, height: 6, borderRadius: 3, marginHorizontal: 3 },
     dotIdle: { opacity: 0.45 },
+    // Status dot plus the remote host's icon, spaced evenly between the dot and title.
+    lead: { flexDirection: "row", alignItems: "center", gap: touch ? 7 : 6, marginRight: -2 },
     timeLive: { color: runningColor, opacity: 1 },
     pinTilt: { transform: [{ rotate: "45deg" }] },
     dragging: { opacity: 0.4 },
@@ -862,5 +872,5 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
     menuText: { color: c.foreground, opacity: 0.9, fontSize: touch ? 15 : 13 },
     menuDanger: { color: c.statusDanger },
   });
-  return Object.assign(sheet, { runningColor, iconSize: touch ? 16 : 14, chevronSize: touch ? 12 : 10, plusIconSize: touch ? 18 : 15, archiveIconSize: 13.5, menuItemHeight: touch ? 44 : 28 });
+  return Object.assign(sheet, { runningColor, iconSize: touch ? 16 : 14, chevronSize: touch ? 12 : 10, plusIconSize: touch ? 18 : 15, archiveIconSize: 13.5, hostIconSize: touch ? 13 : 12, menuItemHeight: touch ? 44 : 28 });
 }
