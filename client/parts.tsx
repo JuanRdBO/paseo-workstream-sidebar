@@ -667,13 +667,15 @@ export type Styles = ReturnType<typeof makeStyles>;
  * `touch` (iOS and Android) uses native-size touch targets: 44px rows and menu items, 40px top
  * headers, 36px group headers. Desktop and web keep the compact sizes.
  */
-export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch = false) {
+export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch = false, compact = touch) {
   const dark = isDark(c.surface0);
   // Paseo's statusDotRunning blue, which stays blue whatever the theme's accent is.
   const runningColor = dark ? "#5caaf6" : "#268ae0";
   const sheet = StyleSheet.create({
     root: { flex: 1 },
-    content: { paddingTop: 8, paddingBottom: 16 },
+    // On compact layouts Paseo floats bottom search/settings/+ controls over the sidebar,
+    // without exposing its internal bottom inset to plugins. Reserve matching clearance.
+    content: { paddingTop: 8, paddingBottom: compact ? 144 : 16 },
     notice: { color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 18, paddingBottom: 6 },
     // Clean Indented Tree: hairlines only between top-level sections (inset 18px).
     project: {

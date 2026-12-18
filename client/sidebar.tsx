@@ -421,7 +421,8 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     return () => loop.stop();
   }, [pulse]);
   const touch = view.layout.platform !== "web";
-  const s = useMemo(() => makeStyles(view.theme.colors, touch), [view.theme, touch]);
+  const compact = view.layout.compact;
+  const s = useMemo(() => makeStyles(view.theme.colors, touch, compact), [view.theme, touch, compact]);
   const { hostBadges, rootRef } = useHostBadges(
     hosts,
     isDark(view.theme.colors.surface0),
