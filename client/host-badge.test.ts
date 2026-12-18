@@ -191,6 +191,47 @@ test("every Paseo host icon maps to its glyph; unset and unknown draw a server",
   assert.equal(autoMap.get("box")?.glyph, "Cloud");
 });
 
+const phone = (hosts: { serverId: string; label: string }[], registry: unknown[], kinds: [string, string][] = []) =>
+  remoteHostBadges({
+    hosts,
+    registry: parseRegistry(json(registry)),
+    desktopServerId: null,
+    machineKinds: new Map(kinds),
+    noLocalHost: true,
+    dark: true,
+    muted: MUTED,
+  });
+
+test("on a phone every host is another machine, so all of them get a badge", () => {
+  const map = phone(
+    [{ serverId: "mac", label: "MacBook" }, { serverId: "box", label: "joan-dev-box" }],
+    [],
+    [["mac", "laptop"], ["box", "cloud"]],
+  );
+  assert.deepEqual(Object.fromEntries(map), {
+    mac: { glyph: "Laptop", color: MUTED, label: "MacBook" },
+    box: { glyph: "Cloud", color: MUTED, label: "joan-dev-box" },
+  });
+  // A saved loopback host is the desktop's own entry, not the phone: it still gets a badge.
+  const saved = phone([], [{ serverId: "mac", connections: [tcp("localhost:6767")] }, { serverId: "box" }]);
+  assert.deepEqual([...saved.keys()], ["mac", "box"]);
+});
+
+test("on a phone with a single host there are no badges", () => {
+  assert.equal(phone([{ serverId: "mac", label: "MacBook" }], [], [["mac", "laptop"]]).size, 0);
+  assert.equal(phone([{ serverId: "mac", label: "MacBook" }], [{ serverId: "mac", appearance: { icon: "cloud" } }]).size, 0);
+});
+
+test("on a phone a saved icon and color win, and detected kinds fill the rest", () => {
+  const map = phone(
+    [{ serverId: "mac", label: "MacBook" }, { serverId: "box", label: "joan-dev-box" }],
+    [{ serverId: "mac", appearance: { icon: "terminal", color: "violet" } }, { serverId: "box", appearance: { color: "teal" } }],
+    [["mac", "laptop"], ["box", "cloud"]],
+  );
+  assert.deepEqual(map.get("mac"), { glyph: "Terminal", color: "#a392d5", label: "MacBook" });
+  assert.deepEqual(map.get("box"), { glyph: "Cloud", color: "#6cacab", label: "joan-dev-box" });
+});
+
 test("host colors follow Paseo's palette for dark and light themes", () => {
   const dark = { violet: "#a392d5", sky: "#6aa6ce", emerald: "#6cae96", orange: "#cc8f64", pink: "#d87da3", indigo: "#9299d5", teal: "#6cacab", red: "#d88381", amber: "#b29d64", blue: "#7ba1d5" };
   const light = { violet: "#6d49b5", sky: "#3d6985", emerald: "#3e6e5d", orange: "#845838", pink: "#974168", indigo: "#5251c2", teal: "#3e6d6c", red: "#9c4243", amber: "#716239", blue: "#39649e" };

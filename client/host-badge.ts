@@ -129,7 +129,8 @@ export function loopbackServerId(registry: readonly RegistryHost[]): string | nu
  * A badge for every host but this machine. Paseo Desktop's daemon id names this machine; until it
  * answers (and on web) a single saved host with a local connection does. Empty while the desktop
  * is still being asked (`pending`), when this machine is unknown, or when only one host is known,
- * so local rows are never marked by mistake.
+ * so local rows are never marked by mistake. With `noLocalHost` (iOS and Android: no daemon runs
+ * on the phone) every host is another machine, as in Paseo's own mobile sidebar.
  */
 export function remoteHostBadges(input: {
   hosts: readonly { serverId: string; label: string }[];
@@ -137,13 +138,14 @@ export function remoteHostBadges(input: {
   desktopServerId: string | null;
   machineKinds?: ReadonlyMap<string, string>;
   pending?: boolean;
+  noLocalHost?: boolean;
   dark: boolean;
   muted: string;
 }): Map<string, RemoteHostBadge> {
   const badges = new Map<string, RemoteHostBadge>();
-  const local = input.desktopServerId || loopbackServerId(input.registry);
+  const local = input.noLocalHost ? null : input.desktopServerId || loopbackServerId(input.registry);
   const ids = new Set([...input.hosts.map((h) => h.serverId), ...input.registry.map((h) => h.serverId)]);
-  if (input.pending || !local || ids.size < 2) return badges;
+  if (input.pending || ids.size < 2 || (!local && !input.noLocalHost)) return badges;
   for (const id of ids) {
     if (id === local) continue;
     const saved = input.registry.find((h) => h.serverId === id);

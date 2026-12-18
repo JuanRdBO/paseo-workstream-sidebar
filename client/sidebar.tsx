@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Image, Platform, Pressable, Text, View } from "react-native";
+import { Animated, AppState, Image, Platform, Pressable, Text, View } from "react-native";
+// Namespace import: TurboModuleRegistry is missing on web, where a named import could fail to link.
+import * as ReactNative from "react-native";
 import { useQuery } from "@tanstack/react-query";
 import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import {
@@ -121,30 +123,85 @@ const dom = globalThis as Listeners & {
   paseoDesktop?: { invoke?(command: string): Promise<{ serverId?: unknown } | null | undefined> };
 };
 
+type Pairs = readonly (readonly [string, string | null])[];
+interface AsyncStorageModule {
+  multiGet?(keys: string[], callback?: (errors: unknown, pairs?: Pairs | null) => void): unknown;
+}
+/**
+ * Paseo's saved hosts on iOS and Android, read straight from React Native's AsyncStorage module.
+ * Null when nothing is saved; undefined when it can't be read. Never throws or rejects.
+ */
+function readNativeRegistry(): Promise<string | null | undefined> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (value: string | null | undefined) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const pick = (pairs: unknown) => {
+      if (!Array.isArray(pairs)) return done(undefined);
+      const value = (pairs as Pairs).find((pair) => Array.isArray(pair) && pair[0] === REGISTRY_KEY)?.[1];
+      done(typeof value === "string" ? value : null);
+    };
+    try {
+      const rn = ReactNative as unknown as {
+        TurboModuleRegistry?: { get?(name: string): unknown };
+        NativeModules?: Record<string, unknown>;
+      };
+      const store = (rn.TurboModuleRegistry?.get?.("RNCAsyncStorage") ??
+        rn.NativeModules?.RNCAsyncStorage ??
+        rn.NativeModules?.AsyncSQLiteDBStorage ??
+        rn.NativeModules?.AsyncLocalStorage) as AsyncStorageModule | null | undefined;
+      if (typeof store?.multiGet !== "function") return done(undefined);
+      // Older modules answer through the callback, newer ones may return a promise.
+      const result = store.multiGet([REGISTRY_KEY], (_errors, pairs) => pick(pairs));
+      if (result && typeof (result as Promise<unknown>).then === "function")
+        (result as Promise<unknown>).then(pick, () => done(undefined));
+    } catch {
+      done(undefined);
+    }
+  });
+}
+
 /**
  * Badges for rows on other machines, from Paseo's saved host settings. No polling: the registry
  * is re-read on mount, host changes, window focus, storage events, tab return and when the pointer
- * enters the sidebar (Paseo's Settings screen edits it in this same window). Paseo Desktop names
- * this machine's host; elsewhere a single host saved with a local connection does.
+ * enters the sidebar (Paseo's Settings screen edits it in this same window); on iOS and Android,
+ * when the app returns to the foreground. Paseo Desktop names this machine's host; on web a single
+ * host saved with a local connection does; on a phone every host is another machine.
  */
-function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted: string) {
+function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted: string, noLocalHost: boolean) {
   const raw = useRef<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
+  const hostsRef = useRef(hosts);
+  hostsRef.current = hosts;
   const [registry, setRegistry] = useState<RegistryHost[]>([]);
   // Settled once the desktop shell answered (or failed); web and mobile have no shell to ask.
   const [desktop, setDesktop] = useState(() => ({ settled: !dom.paseoDesktop?.invoke, id: null as string | null }));
   // Set while a request runs, and for good once the shell names this machine.
   const asking = useRef(false);
   const refresh = useCallback(() => {
+    const apply = (next: string | null) => {
+      if (!mounted.current || next === raw.current) return;
+      raw.current = next;
+      setRegistry(parseRegistry(next));
+    };
+    // A failed native read keeps the last registry rather than dropping custom icons.
+    if (Platform.OS !== "web") return void readNativeRegistry().then((next) => next !== undefined && apply(next));
     let next: string | null = null;
     try {
       next = localStore()?.getItem(REGISTRY_KEY) ?? null;
     } catch {
       // Unreadable storage reads as no saved hosts.
     }
-    if (next !== raw.current) {
-      raw.current = next;
-      setRegistry(parseRegistry(next));
-    }
+    apply(next);
   }, []);
   // On mount and window focus only, so a failing shell is not asked on every hover.
   const askDesktop = useCallback(() => {
@@ -158,7 +215,8 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
       )
       .then((id) => {
         asking.current = id !== null;
-        setDesktop((current) => (current.settled && current.id === id ? current : { settled: true, id }));
+        if (mounted.current)
+          setDesktop((current) => (current.settled && current.id === id ? current : { settled: true, id }));
       });
   }, []);
   const hostsKey = JSON.stringify(hosts.map((h) => [h.serverId, h.label, h.status]));
@@ -167,7 +225,7 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
   const machineKindsRef = useRef<Map<string, string>>(new Map());
   const readMachineKinds = useCallback(() => {
     let changed = false;
-    for (const h of hosts) {
+    for (const h of hostsRef.current) {
       if (h.status !== "online") continue;
       try {
         const api = getPaseoClient(h.serverId) as {
@@ -183,7 +241,7 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
       }
     }
     return changed;
-  }, [hosts]);
+  }, []);
   const [kindsVersion, setKindsVersion] = useState(0);
   const refreshAll = useCallback(() => {
     refresh();
@@ -204,10 +262,17 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
     dom.addEventListener?.("focus", onFocus);
     dom.addEventListener?.("storage", refreshAll);
     doc?.addEventListener?.("visibilitychange", onVisible);
+    const app =
+      Platform.OS === "web"
+        ? null
+        : AppState.addEventListener("change", (state) => {
+            if (state === "active") refreshAll();
+          });
     return () => {
       dom.removeEventListener?.("focus", onFocus);
       dom.removeEventListener?.("storage", refreshAll);
       doc?.removeEventListener?.("visibilitychange", onVisible);
+      app?.remove();
     };
   }, [refreshAll, askDesktop]);
   const rootRef = useWeb({
@@ -223,10 +288,11 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
         desktopServerId: desktop.id,
         machineKinds: machineKindsRef.current,
         pending: !desktop.settled,
+        noLocalHost,
         dark,
         muted,
       }),
-    [hostsKey, registry, desktop, kindsVersion, dark, muted],
+    [hostsKey, registry, desktop, kindsVersion, dark, muted, noLocalHost],
   );
   return { hostBadges, rootRef };
 }
@@ -354,7 +420,12 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
   }, [pulse]);
   const touch = view.layout.platform !== "web";
   const s = useMemo(() => makeStyles(view.theme.colors, touch), [view.theme, touch]);
-  const { hostBadges, rootRef } = useHostBadges(hosts, isDark(view.theme.colors.surface0), view.theme.colors.foregroundMuted);
+  const { hostBadges, rootRef } = useHostBadges(
+    hosts,
+    isDark(view.theme.colors.surface0),
+    view.theme.colors.foregroundMuted,
+    view.layout.platform !== "web",
+  );
 
   const groupProject = new Map(
     Object.entries(layout.groupsByProject).flatMap(([project, groups]) =>
