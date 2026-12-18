@@ -56,7 +56,15 @@ import {
 import { useWeb } from "./web";
 import { archiveWorkspace, confirmArchive } from "./archive";
 import { canDropRow, insertAt, moveProject, rowDropEffect, sortByOrder } from "./order";
-import { isDark, parseRegistry, remoteHostBadges, REGISTRY_KEY, type RegistryHost } from "./host-badge";
+import {
+  getHostRuntimeStore,
+  isDark,
+  parseRegistry,
+  readRuntimeMachineKinds,
+  remoteHostBadges,
+  REGISTRY_KEY,
+  type RegistryHost,
+} from "./host-badge";
 
 // Buckets: "pinned", "overnight", "group:<id>", "loose:<projectKey>" (ungrouped).
 const SETTLE_MS = 2500;
@@ -184,11 +192,25 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
     [],
   );
   const [registry, setRegistry] = useState<RegistryHost[]>([]);
+  const machineKindsRef = useRef<Map<string, string>>(readRuntimeMachineKinds());
+  const [kindsVersion, setKindsVersion] = useState(0);
   // Settled once the desktop shell answered (or failed); web and mobile have no shell to ask.
   const [desktop, setDesktop] = useState(() => ({ settled: !dom.paseoDesktop?.invoke, id: null as string | null }));
   // Set while a request runs, and for good once the shell names this machine.
   const asking = useRef(false);
+  const refreshKinds = useCallback(() => {
+    const next = readRuntimeMachineKinds();
+    let changed = false;
+    for (const [id, kind] of next) {
+      if (machineKindsRef.current.get(id) !== kind) {
+        machineKindsRef.current.set(id, kind);
+        changed = true;
+      }
+    }
+    if (changed && mounted.current) setKindsVersion((v) => v + 1);
+  }, []);
   const refresh = useCallback(() => {
+    refreshKinds();
     const apply = (next: string | null) => {
       if (!mounted.current || next === raw.current) return;
       raw.current = next;
@@ -203,7 +225,7 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
       // Unreadable storage reads as no saved hosts.
     }
     apply(next);
-  }, []);
+  }, [refreshKinds]);
   // On mount and window focus only, so a failing shell is not asked on every hover.
   const askDesktop = useCallback(() => {
     if (asking.current || !dom.paseoDesktop?.invoke) return;
@@ -242,13 +264,19 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
         : AppState.addEventListener("change", (state) => {
             if (state === "active") refresh();
           });
+    // Live updates from Paseo's host runtime store (for Auto-detected machine kinds and Settings edits).
+    const runtimeStore = getHostRuntimeStore();
+    const offHosts = runtimeStore?.subscribeHostList?.(refresh);
+    const offAll = runtimeStore?.subscribeAll?.(refreshKinds);
     return () => {
       dom.removeEventListener?.("focus", onFocus);
       dom.removeEventListener?.("storage", refresh);
       doc?.removeEventListener?.("visibilitychange", onVisible);
       app?.remove();
+      if (typeof offHosts === "function") offHosts();
+      if (typeof offAll === "function") offAll();
     };
-  }, [refresh, askDesktop]);
+  }, [refresh, refreshKinds, askDesktop]);
   const rootRef = useWeb({
     onHover: (on) => {
       if (on) refresh();
@@ -260,12 +288,13 @@ function useHostBadges(hosts: readonly PluginHostSummary[], dark: boolean, muted
         hosts,
         registry,
         desktopServerId: desktop.id,
+        machineKinds: machineKindsRef.current,
         pending: !desktop.settled,
         noLocalHost,
         dark,
         muted,
       }),
-    [hostsKey, registry, desktop, dark, muted, noLocalHost],
+    [hostsKey, registry, desktop, kindsVersion, dark, muted, noLocalHost],
   );
   return { hostBadges, rootRef };
 }

@@ -60,8 +60,43 @@ const validGlyph = (icon: string | null | undefined) => {
   const key = icon?.trim();
   return key && Object.hasOwn(GLYPHS, key) ? GLYPHS[key]! : null;
 };
-/** The chosen icon; unset and unknown icons draw "Server". */
-export const hostGlyph = (icon: string | null | undefined) => validGlyph(icon) ?? "Server";
+/** Chosen icon, else the host's detected machine kind, else "Server". */
+export const hostGlyph = (icon: string | null | undefined, detectedMachineKind?: string | null) =>
+  validGlyph(icon) ?? validGlyph(detectedMachineKind) ?? "Server";
+
+/** Minimal view of Paseo's in-memory host runtime store (for Auto-detected machine kinds only). */
+export interface PaseoHostRuntimeStoreLike {
+  getHosts?(): readonly { serverId?: unknown }[];
+  getClient?(serverId: string): { getLastServerInfoMessage?(): { machineKind?: unknown } | null } | null | undefined;
+  subscribeHostList?(listener: () => void): (() => void) | void;
+  subscribeAll?(listener: () => void): (() => void) | void;
+}
+
+export function getHostRuntimeStore(): PaseoHostRuntimeStoreLike | null {
+  try {
+    const store = (globalThis as { __paseoHostRuntimeStore?: PaseoHostRuntimeStoreLike }).__paseoHostRuntimeStore;
+    return store && typeof store === "object" ? store : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Auto-detected machine kinds ("cloud", "laptop", ...) from Paseo's live host connections. */
+export function readRuntimeMachineKinds(store = getHostRuntimeStore()): Map<string, string> {
+  const kinds = new Map<string, string>();
+  try {
+    const hosts = store?.getHosts?.();
+    if (!Array.isArray(hosts) || typeof store?.getClient !== "function") return kinds;
+    for (const host of hosts) {
+      if (typeof host?.serverId !== "string" || !host.serverId) continue;
+      const kind = store.getClient(host.serverId)?.getLastServerInfoMessage?.()?.machineKind;
+      if (typeof kind === "string" && kind.trim()) kinds.set(host.serverId, kind.trim());
+    }
+  } catch {
+    // Graceful fallback if Paseo internals change.
+  }
+  return kinds;
+}
 /** "none", unset and unknown colors use the theme's muted foreground. */
 export const hostColor = (color: string | null | undefined, dark: boolean, muted: string) => {
   const palette = dark ? DARK : LIGHT;
@@ -135,6 +170,7 @@ export function remoteHostBadges(input: {
   hosts: readonly { serverId: string; label: string }[];
   registry: readonly RegistryHost[];
   desktopServerId: string | null;
+  machineKinds?: ReadonlyMap<string, string>;
   pending?: boolean;
   noLocalHost?: boolean;
   dark: boolean;
@@ -148,7 +184,7 @@ export function remoteHostBadges(input: {
     if (id === local) continue;
     const saved = input.registry.find((h) => h.serverId === id);
     badges.set(id, {
-      glyph: hostGlyph(saved?.icon),
+      glyph: hostGlyph(saved?.icon, input.machineKinds?.get(id)),
       color: hostColor(saved?.color, input.dark, input.muted),
       label: input.hosts.find((h) => h.serverId === id)?.label || saved?.label || id,
     });

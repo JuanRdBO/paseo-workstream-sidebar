@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hostColor, hostGlyph, isDark, loopbackServerId, parseRegistry, remoteHostBadges } from "./host-badge.ts";
+import { hostColor, hostGlyph, isDark, loopbackServerId, parseRegistry, readRuntimeMachineKinds, remoteHostBadges } from "./host-badge.ts";
 
 const MUTED = "#888888";
 const json = (hosts: unknown) => JSON.stringify(hosts);
@@ -175,6 +175,28 @@ test("every Paseo host icon maps to its glyph; unset and unknown draw a server",
   };
   for (const [icon, glyph] of Object.entries(expected)) assert.equal(hostGlyph(icon), glyph, icon);
   for (const icon of [null, undefined, "", "toaster", "toString", "__proto__"]) assert.equal(hostGlyph(icon), "Server", String(icon));
+  // Auto icon falls back to detected machine kind before "Server"; explicit icon still wins.
+  assert.equal(hostGlyph(null, "cloud"), "Cloud");
+  assert.equal(hostGlyph("terminal", "cloud"), "Terminal");
+  assert.equal(hostGlyph("unknown", "laptop"), "Laptop");
+  assert.equal(hostGlyph(null, "unknown"), "Server");
+  const kinds = readRuntimeMachineKinds({
+    getHosts: () => [{ serverId: "mac" }, { serverId: "box" }],
+    getClient: (id) => ({
+      getLastServerInfoMessage: () => (id === "box" ? { machineKind: "cloud" } : { machineKind: "laptop" }),
+    }),
+  });
+  assert.equal(kinds.get("box"), "cloud");
+  assert.equal(kinds.get("mac"), "laptop");
+  const autoMap = remoteHostBadges({
+    hosts: [{ serverId: "mac", label: "Mac" }, { serverId: "box", label: "joan-dev-box" }],
+    registry: parseRegistry(JSON.stringify([{ serverId: "mac" }, { serverId: "box", appearance: { color: "none" } }])),
+    desktopServerId: "mac",
+    machineKinds: kinds,
+    dark: true,
+    muted: MUTED,
+  });
+  assert.equal(autoMap.get("box")?.glyph, "Cloud");
 });
 
 const phone = (hosts: { serverId: string; label: string }[], registry: unknown[]) =>
