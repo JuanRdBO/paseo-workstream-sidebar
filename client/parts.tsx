@@ -771,8 +771,8 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
       ? { width: 7, height: 7, borderRadius: 3.5, marginHorizontal: 3 }
       : { width: 6, height: 6, borderRadius: 3, marginHorizontal: 3 },
     dotIdle: { opacity: 0.45 },
-    // Status dot plus the remote host's icon.
-    lead: { flexDirection: "row", alignItems: "center", gap: touch ? 7 : 6 },
+    // Status dot plus the remote host's icon, spaced evenly between the dot and title.
+    lead: { flexDirection: "row", alignItems: "center", gap: touch ? 7 : 6, marginRight: -2 },
     timeLive: { color: runningColor, opacity: 1 },
     pinTilt: { transform: [{ rotate: "45deg" }] },
     dragging: { opacity: 0.4 },
