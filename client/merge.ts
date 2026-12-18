@@ -1,5 +1,5 @@
 // Pure rules for combining projects (say the same repo on two machines) under one header.
-import type { HostLayout } from "../shared/settings.ts";
+import type { HostLayout, Layout } from "../shared/settings.ts";
 
 type Aliases = Readonly<Record<string, string>>;
 const aliasOf = (aliases: Aliases, key: string) => (Object.hasOwn(aliases, key) ? aliases[key] : undefined);
@@ -62,4 +62,28 @@ export function unmergeProject<T extends HostLayout>(layout: T, sourceKey: strin
 /** Live projects shown under `targetKey`'s header, besides the target itself. */
 export function mergedSourcesOf(targetKey: string, aliases: Aliases, liveKeys: ReadonlySet<string>): string[] {
   return [...liveKeys].filter((key) => key !== targetKey && resolveProjectKey(key, aliases, liveKeys) === targetKey);
+}
+
+const dropKeys = <V>(record: Readonly<Record<string, V>>, drop: (key: string, value: V) => boolean) =>
+  Object.keys(record).some((key) => drop(key, record[key]!))
+    ? Object.fromEntries(Object.entries(record).filter(([key, value]) => !drop(key, value)))
+    : record;
+const dropItems = (list: string[], gone: ReadonlySet<string>) => (list.some((key) => gone.has(key)) ? list.filter((key) => !gone.has(key)) : list);
+
+/**
+ * Forgets a project removed from Paseo: its groups, order and collapsed state. Projects combined
+ * into it get their own header back. Unchanged fields keep their reference; nothing to drop
+ * returns `layout` itself.
+ */
+export function pruneRemovedProject(layout: Layout, removedKey: string): Layout {
+  const groups = (layout.groupsByProject[removedKey] ?? []).map((group) => `group:${group.id}`);
+  const buckets = new Set([`loose:${removedKey}`, ...groups]);
+  const next = {
+    projectOrder: dropItems(layout.projectOrder, new Set([removedKey])),
+    groupsByProject: dropKeys(layout.groupsByProject, (key) => key === removedKey),
+    rowOrderByBucket: dropKeys(layout.rowOrderByBucket, (key) => buckets.has(key)),
+    collapsed: dropItems(layout.collapsed, new Set([`project:${removedKey}`, ...groups])),
+    projectAliases: dropKeys(layout.projectAliases, (key, value) => key === removedKey || value === removedKey),
+  };
+  return (Object.keys(next) as (keyof typeof next)[]).every((key) => next[key] === layout[key]) ? layout : { ...layout, ...next };
 }

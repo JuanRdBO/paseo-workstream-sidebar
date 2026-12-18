@@ -38,6 +38,7 @@ import {
   Section,
   Chevron,
   Collapsible,
+  Confirm,
   ConfirmArchive,
   Ctx,
   InlineInput,
@@ -56,7 +57,8 @@ import {
 import { useWeb } from "./web";
 import { archiveWorkspace, confirmArchive } from "./archive";
 import { canDropRow, insertAt, moveProject, rowDropEffect, sortByOrder } from "./order";
-import { mergedSourcesOf, mergeProjectInto, resolveProjectKey, unmergeProject } from "./merge";
+import { mergedSourcesOf, mergeProjectInto, pruneRemovedProject, resolveProjectKey, unmergeProject } from "./merge";
+import { removeProjectMessage, removeProjectOnHost, type RemoveImpact } from "./remove";
 import {
   getHostRuntimeStore,
   isDark,
@@ -548,6 +550,49 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       busy.current.delete(w.ref.key),
     );
   };
+  // Removing a project archives every active workspace in it (Pinned and Overnight ones too) and
+  // their agents. useAgents leaves out archived agents, as Paseo's count does; "running:<workspace>"
+  // counts the running ones.
+  const projectWorkspaces = useWorkspaces({ where: (w) => !w.archivingAt, groupBy: (w) => w.project.key });
+  const workspaceAgents = useAgents({
+    groupBy: (agent) =>
+      agent.status === "running" ? [agent.workspace.key, `running:${agent.workspace.key}`] : agent.workspace.key,
+  });
+  const [removal, setRemoval] = useState<({ ref: ProjectRef; title: string } & RemoveImpact) | null>(null);
+  const removalTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(removalTimer.current), []);
+  // The remove call can take seconds; prune with the layout current when it ends.
+  const latestUpdate = useRef(update);
+  latestUpdate.current = update;
+  const requestRemoveProject = (ref: ProjectRef, label: string) => {
+    const workspaces = projectWorkspaces.find((group) => group.key === ref.key)?.items ?? [];
+    const agentCounts = new Map(workspaceAgents.map((group) => [group.key, group.items.length]));
+    const agents = (prefix: string) => workspaces.reduce((n, w) => n + (agentCounts.get(`${prefix}${w.key}`) ?? 0), 0);
+    const next = {
+      ref,
+      title: `Remove "${label}"?`,
+      workspaceCount: workspaces.length,
+      activeAgentCount: agents(""),
+      runningAgentCount: agents("running:"),
+    };
+    clearTimeout(removalTimer.current);
+    // iOS drops a Modal opened while the menu's Modal is still closing, so touch waits a moment.
+    if (touch) removalTimer.current = setTimeout(() => setRemoval(next), 50);
+    else setRemoval(next);
+  };
+  // Close first, like archive; the busy key stops a second removal of the same project.
+  const confirmRemoveProject = () => {
+    const ref = removal?.ref;
+    setRemoval(null);
+    const key = `remove:${ref?.key}`;
+    if (!ref || busy.current.has(key)) return;
+    busy.current.add(key);
+    act(
+      removeProjectOnHost(ref.hostId, ref.id)
+        .then(() => latestUpdate.current((l) => pruneRemovedProject(l, ref.key)))
+        .finally(() => busy.current.delete(key)),
+    );
+  };
   const setGroup = (ref: WorkspaceRef, bucket: string) =>
     act(
       paseo.workspaces
@@ -698,6 +743,16 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
           label: layout.collapsed.includes(`project:${ref.key}`) ? "Expand project" : "Collapse project",
           onPress: () => toggle(`project:${ref.key}`),
         },
+        members.length > 1
+          ? {
+              label: "Remove project…",
+              danger: true,
+              submenu: members.map((m) => {
+                const label = `${nameOf(m)} (${hostLabel(m.hostId)})`;
+                return { label, danger: true, onPress: () => requestRemoveProject(m, label) };
+              }),
+            }
+          : { label: "Remove project", danger: true, onPress: () => requestRemoveProject(ref, nameOf(ref)) },
       ];
     },
     canonicalProject: canonical,
@@ -859,6 +914,15 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         onCancel={() => setConfirm(null)}
         onConfirm={confirmRisky}
       />
+      {removal ? (
+        <Confirm
+          title={removal.title}
+          body={removeProjectMessage(removal)}
+          action="Remove project"
+          onCancel={() => setRemoval(null)}
+          onConfirm={confirmRemoveProject}
+        />
+      ) : null}
     </Ctx.Provider>
   );
 }

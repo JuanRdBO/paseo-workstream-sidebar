@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mergedSourcesOf, mergeProjectInto, resolveProjectKey, unmergeProject } from "./merge.ts";
-import { hostLayoutSettings, sidebarCacheSchema, type HostLayout } from "../shared/settings.ts";
+import { mergedSourcesOf, mergeProjectInto, pruneRemovedProject, resolveProjectKey, unmergeProject } from "./merge.ts";
+import { hostLayoutSettings, sidebarCacheSchema, type HostLayout, type Layout } from "../shared/settings.ts";
 
 // "box:od" is ourdream on the dev box, "mac:od" the same repo on the laptop.
 const layout = (extra: Partial<HostLayout> = {}): HostLayout => ({
@@ -118,4 +118,61 @@ test("mergedSourcesOf lists only live projects shown under the target", () => {
   assert.deepEqual(mergedSourcesOf("mac:od", aliases, live), []);
   // Target offline: its sources show on their own, so it has none.
   assert.deepEqual(mergedSourcesOf("box:od", aliases, new Set(["mac:od"])), []);
+});
+
+const full = (extra: Partial<Layout> = {}): Layout => ({ ...layout(), collapsed: [], ...extra });
+
+test("pruneRemovedProject forgets a standalone project's groups, order and collapsed state", () => {
+  const before = full({
+    projectOrder: ["web", "api"],
+    groupsByProject: { web: [{ id: "g1", name: "ui" }], api: [{ id: "g2", name: "db" }] },
+    rowOrderByBucket: { "loose:web": ["w1"], "group:g1": ["w2"], "loose:api": ["w3"], "group:g2": ["w4"], pinned: ["w5"] },
+    collapsed: ["project:web", "group:g1", "project:api", "group:g2", "pinned"],
+  });
+  assert.deepEqual(pruneRemovedProject(before, "web"), {
+    ...before,
+    projectOrder: ["api"],
+    groupsByProject: { api: [{ id: "g2", name: "db" }] },
+    rowOrderByBucket: { "loose:api": ["w3"], "group:g2": ["w4"], pinned: ["w5"] },
+    collapsed: ["project:api", "group:g2", "pinned"],
+  });
+});
+
+test("pruneRemovedProject drops a removed source's alias and leaves its target alone", () => {
+  const before = full({
+    projectOrder: ["box:od"],
+    projectAliases: { "mac:od": "box:od", "mac:web": "box:web" },
+    groupsByProject: { "box:od": [{ id: "g1", name: "ui" }] },
+    rowOrderByBucket: { "loose:box:od": ["w1"] },
+  });
+  const after = pruneRemovedProject(before, "mac:od");
+  assert.deepEqual(after.projectAliases, { "mac:web": "box:web" });
+  assert.equal(after.groupsByProject, before.groupsByProject);
+  assert.equal(after.rowOrderByBucket, before.rowOrderByBucket);
+  assert.equal(after.projectOrder, before.projectOrder);
+});
+
+test("pruneRemovedProject on a combined target gives its sources their own header back", () => {
+  const before = full({
+    projectOrder: ["box:od", "web"],
+    projectAliases: { "mac:od": "box:od", "pi:od": "box:od", "mac:web": "web" },
+    groupsByProject: { "box:od": [{ id: "g1", name: "ui" }] },
+    rowOrderByBucket: { "loose:box:od": ["w1"], "group:g1": ["w2"] },
+    collapsed: ["project:box:od", "group:g1"],
+  });
+  const after = pruneRemovedProject(before, "box:od");
+  assert.deepEqual(after, {
+    ...before,
+    projectOrder: ["web"],
+    projectAliases: { "mac:web": "web" },
+    groupsByProject: {},
+    rowOrderByBucket: {},
+    collapsed: [],
+  });
+  assert.equal(resolveProjectKey("mac:od", after.projectAliases), "mac:od");
+});
+
+test("pruneRemovedProject returns the same layout when there is nothing to forget", () => {
+  const before = full({ projectOrder: ["web"], groupsByProject: { web: [] }, collapsed: ["project:web"] });
+  assert.equal(pruneRemovedProject(before, "gone"), before);
 });

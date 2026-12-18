@@ -10,7 +10,7 @@ Workstream Sidebar is a minimal sidebar view that lets you sort each project's w
 
 - **Pinned** keeps pinned workspaces at the top, whatever their project or group.
 - **Combine projects across machines.** Right-click a project and choose **Combine into…** to show it under another project's header, such as the same repo on your laptop and a dev box. Its workspaces then share that project's groups, each row's host icon shows where it runs, and **Split out…** separates them again.
-- Right-click a workspace, group or project for its actions; on touch devices, long-press. Workspaces can be pinned, renamed, archived and moved between groups. Groups can be created, renamed and deleted.
+- Right-click a workspace, group or project for its actions; on touch devices, long-press. Workspaces can be pinned, renamed, archived and moved between groups. Groups can be created, renamed and deleted. **Remove project** asks first, then archives the project's workspaces and agents (stopping running ones), closes their terminals and removes it from Paseo, like the built-in sidebar. Files on disk are not changed.
 - Groups and order follow you across desktop and mobile apps on the same host. Collapsed sections stay per device.
 - Projects show the same icon as the built-in sidebar. The **+** on a project header starts a new workspace in that project.
 - On desktop, hovering a workspace shows an archive button. If a workspace has uncommitted files or unmerged commits, archiving asks you to confirm first.

@@ -23,7 +23,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test client/cache.test.ts client/archive.test.ts client/order.test.ts client/merge.test.ts client/host-badge.test.ts"
+    "test": "node --test client/cache.test.ts client/archive.test.ts client/order.test.ts client/merge.test.ts client/host-badge.test.ts client/remove.test.ts"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.20.1",

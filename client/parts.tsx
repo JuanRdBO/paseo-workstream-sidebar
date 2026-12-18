@@ -25,6 +25,7 @@ import type { CachedRow } from "../shared/settings";
 import { ago, overnightStatus, type Icon as CachedIcon } from "./cache";
 import { isDark, type RemoteHostBadge } from "./host-badge";
 import { canDropRow } from "./order";
+import { plural } from "./remove";
 import { menuShadow, useWeb } from "./web";
 
 /**
@@ -103,8 +104,6 @@ export interface ArchiveRisk {
   unknown: boolean;
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
 export function archiveMessage(r: ArchiveRisk): string {
   if (r.unknown) return "Couldn't check for uncommitted or unmerged code.";
   const parts: string[] = [];
@@ -118,25 +117,29 @@ export function archiveMessage(r: ArchiveRisk): string {
 }
 
 /** Centered confirm. Escape (onRequestClose) and the backdrop cancel. */
-export function ConfirmArchive({
-  risk,
+export function Confirm({
+  title,
+  body,
+  note,
+  action,
   onCancel,
   onConfirm,
 }: {
-  risk: ArchiveRisk | null;
+  title: string;
+  body: string;
+  note?: string | null;
+  action: string;
   onCancel(): void;
   onConfirm(): void;
 }) {
   const { s } = useCtx();
-  if (!risk) return null;
-  const title = risk.w.title ?? risk.w.name;
   return (
     <Modal transparent visible animationType="none" onRequestClose={onCancel}>
-      <Pressable accessibilityLabel="Cancel archive" style={[s.backdrop, s.backdropCenter, s.dim]} onPress={onCancel}>
+      <Pressable accessibilityLabel="Cancel" style={[s.backdrop, s.backdropCenter, s.dim]} onPress={onCancel}>
         <Pressable accessibilityRole="alert" style={s.dialog}>
-          <Text style={s.dialogTitle}>{`Archive "${title}"?`}</Text>
-          <Text style={s.dialogBody}>{archiveMessage(risk)}</Text>
-          {risk.isWorktree ? <Text style={s.dialogNote}>Archiving a worktree deletes its local copy.</Text> : null}
+          <Text style={s.dialogTitle}>{title}</Text>
+          <Text style={s.dialogBody}>{body}</Text>
+          {note ? <Text style={s.dialogNote}>{note}</Text> : null}
           <View style={s.dialogButtons}>
             <Pressable accessibilityRole="button" onPress={onCancel} style={({ pressed }) => [s.button, s.buttonCancel, pressed && s.buttonPressed]}>
               <Text style={s.buttonCancelText}>Cancel</Text>
@@ -146,12 +149,34 @@ export function ConfirmArchive({
               onPress={onConfirm}
               style={({ pressed }) => [s.button, s.buttonDanger, pressed && s.buttonPressed]}
             >
-              <Text style={s.buttonDangerText}>Archive anyway</Text>
+              <Text style={s.buttonDangerText}>{action}</Text>
             </Pressable>
           </View>
         </Pressable>
       </Pressable>
     </Modal>
+  );
+}
+
+export function ConfirmArchive({
+  risk,
+  onCancel,
+  onConfirm,
+}: {
+  risk: ArchiveRisk | null;
+  onCancel(): void;
+  onConfirm(): void;
+}) {
+  if (!risk) return null;
+  return (
+    <Confirm
+      title={`Archive "${risk.w.title ?? risk.w.name}"?`}
+      body={archiveMessage(risk)}
+      note={risk.isWorktree ? "Archiving a worktree deletes its local copy." : null}
+      action="Archive anyway"
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+    />
   );
 }
 
