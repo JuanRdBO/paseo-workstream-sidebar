@@ -26,6 +26,7 @@ import {
   cacheView,
   localStore,
   newerCache,
+  plain,
   readLocalCache,
   resolveHydration,
   sameCachePayload,
@@ -59,6 +60,7 @@ import { archiveWorkspace, confirmArchive } from "./archive";
 import { canDropRow, insertAt, moveProject, rowDropEffect, sortByOrder } from "./order";
 import { mergedSourcesOf, mergeProjectInto, pruneRemovedProject, resolveProjectKey, unmergeProject } from "./merge";
 import { removeProjectMessage, removeProjectOnHost, type RemoveImpact } from "./remove";
+import { LINK_FIELDS, nestWorkspaceUnder, resolveWorkspaceParents, unnestWorkspace } from "./children";
 import {
   getHostRuntimeStore,
   isDark,
@@ -73,6 +75,7 @@ import {
 const SETTLE_MS = 2500;
 const SAVE_DELAY_MS = 1500;
 const isEmpty = (record: object | undefined) => !record || Object.keys(record).length === 0;
+const SCHEDULE_LABEL = "paseo.schedule-id";
 const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((item, i) => item === b[i]);
 
@@ -333,12 +336,48 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     orderBy: "displayName",
     groupBy: (p) => ({ key: p.ref.key, title: p.displayName }),
   });
+
+  // Child workspaces: each visible workspace's link metadata, and the schedule each agent runs for.
+  // Group keys and titles only change when a link does, so other updates don't recompute these.
+  const linkGroups = useWorkspaces({
+    where: visible,
+    groupBy: (w) => ({
+      key: w.ref.key,
+      title: JSON.stringify(Object.fromEntries(LINK_FIELDS.flatMap((field) => (field in w.metadata ? [[field, w.metadata[field]]] : [])))),
+    }),
+  });
+  const scheduleGroups = useAgents({
+    where: (agent) => typeof agent.labels[SCHEDULE_LABEL] === "string" && agent.labels[SCHEDULE_LABEL] !== "",
+    groupBy: (agent) => JSON.stringify([agent.workspace.key, agent.hostId, agent.labels[SCHEDULE_LABEL]]),
+  });
+  // Same source as `layout` below: the cached host layout stands in until host settings load.
+  const manualParents = (host.values ?? cache?.hostLayout)?.workspaceParents;
+  const parentByChild = useMemo(() => {
+    const workspaces = linkGroups.flatMap((group) =>
+      group.items.slice(0, 1).map((ref) => ({ ...ref, metadata: JSON.parse(group.title ?? "{}") as Record<string, unknown> })),
+    );
+    const scheduleAgents = scheduleGroups.map((group) => {
+      const [workspaceKey, hostId, scheduleId] = JSON.parse(group.key) as [string, string, string];
+      return { workspaceKey, hostId, scheduleId };
+    });
+    return resolveWorkspaceParents({ workspaces, scheduleAgents, manualParents: manualParents ?? {} });
+  }, [linkGroups, scheduleGroups, manualParents]);
+
   // One compact row per visible workspace, carried in the group title: the public hooks return
-  // refs only, and this keeps the snapshot read inside Paseo's own projection.
+  // refs only, and this keeps the snapshot read inside Paseo's own projection. Child rows show
+  // Overnight status only when they are Overnight supervisors themselves.
   const rowGroups = useWorkspaces({
     where: visible,
-    groupBy: (w) => ({ key: w.ref.key, title: JSON.stringify(toCachedRow(w, agentCounts.get(`running:${w.ref.key}`) ?? 0)) }),
+    groupBy: (w) => {
+      const row = toCachedRow(w, agentCounts.get(`running:${w.ref.key}`) ?? 0);
+      const child = parentByChild.has(w.ref.key) && w.metadata.group !== "overnight";
+      return { key: w.ref.key, title: JSON.stringify(child ? plain(row) : row) };
+    },
   });
+  const liveRows = useMemo(
+    () => new Map(rowGroups.map((group) => [group.key, JSON.parse(group.title ?? "") as CachedRow])),
+    [rowGroups],
+  );
 
   // Cold start: before live workspaces arrive, the cache stands in. Empty for real only while a host
   // is online: once live data was seen and went away (last workspace archived), or host settings
@@ -376,13 +415,15 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       return next.groupsByProject === h.groupsByProject &&
         next.rowOrderByBucket === h.rowOrderByBucket &&
         next.projectOrder === h.projectOrder &&
-        next.projectAliases === h.projectAliases
+        next.projectAliases === h.projectAliases &&
+        next.workspaceParents === h.workspaceParents
         ? h
         : {
             groupsByProject: next.groupsByProject,
             rowOrderByBucket: next.rowOrderByBucket,
             projectOrder: next.projectOrder,
             projectAliases: next.projectAliases,
+            workspaceParents: next.workspaceParents,
           };
     });
     device.update((d) => {
@@ -464,6 +505,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         : null;
 
   // Each workspace lands in one bucket; "meta:<groupId>" also lists every holder of a group id.
+  // A child lands in "child:<parentKey>" instead, newest first, and renders under its parent.
   const buckets = useWorkspaces({
     where: visible,
     orderBy: (a, b) => recency(b) - recency(a),
@@ -473,13 +515,16 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       const overnight =
         w.metadata.overnightDismissed !== true &&
         (w.metadata.group === "overnight" || agentCounts.has(w.ref.key));
-      const bucket = w.pinnedAt
-        ? "pinned"
-        : overnight
-          ? "overnight"
-          : group && groupProject.get(group) === projectKey
-            ? `group:${group}`
-            : `loose:${projectKey}`;
+      const parent = parentByChild.get(w.ref.key);
+      const bucket = parent
+        ? `child:${parent}`
+        : w.pinnedAt
+          ? "pinned"
+          : overnight
+            ? "overnight"
+            : group && groupProject.get(group) === projectKey
+              ? `group:${group}`
+              : `loose:${projectKey}`;
       // "meta:night" lists pinned rows that would land in Overnight once unpinned.
       const extra = [...(group ? [`meta:${group}`] : []), ...(w.pinnedAt && overnight ? ["meta:night"] : [])];
       return extra.length ? [bucket, ...extra] : bucket;
@@ -678,10 +723,41 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       if (!cached) setMenu({ at, items });
     },
     rowMenu: (w, bucket) => {
+      const key = w.ref.key;
       const ws = paseo.workspaces.ref(w.ref);
       const pin = { label: w.pinnedAt ? "Unpin" : "Pin", onPress: () => act(ws.setPinned(!w.pinnedAt)) };
-      const rename = { label: "Rename", onPress: () => setEditing({ kind: "row", key: w.ref.key }) };
+      const rename = { label: "Rename", onPress: () => setEditing({ kind: "row", key }) };
       const archive = { label: "Archive", danger: true, onPress: () => requestArchive(w) };
+      const project = canonical(w.project.key);
+      // Top-level rows in sidebar order, Pinned, Overnight and this project's first.
+      const parent = parentByChild.get(key);
+      const near = (b: string) => b === "pinned" || b === "overnight" || projectOf(b) === project;
+      const shownBuckets = [
+        "pinned",
+        "overnight",
+        ...projects.flatMap((ref) => [...(layout.groupsByProject[ref.key] ?? []).map((g) => `group:${g.id}`), `loose:${ref.key}`]),
+      ];
+      const parents = [...shownBuckets.filter(near), ...shownBuckets.filter((b) => !near(b))]
+        .flatMap((b) => lists.get(b) ?? [])
+        .filter((ref) => ref.key !== key && ref.key !== parent);
+      const titleOf = (ref: WorkspaceRef) => liveRows.get(ref.key)?.title ?? ref.key;
+      const nest: MenuItem[] = parents.length
+        ? [
+            {
+              label: "Nest under…",
+              submenu: parents.map((ref) => ({
+                label: parents.some((o) => o !== ref && titleOf(o) === titleOf(ref))
+                  ? `${titleOf(ref)} (${hostLabel(ref.hostId)})`
+                  : titleOf(ref),
+                onPress: () => update((l) => nestWorkspaceUnder(l, key, ref.key)),
+              })),
+            },
+          ]
+        : [];
+      if (Object.hasOwn(layout.workspaceParents, key))
+        nest.unshift({ label: "Unnest", onPress: () => update((l) => unnestWorkspace(l, key)) });
+      // Child rows stay under their parent, so pinning or moving them would look like a no-op.
+      if (parent) return [...nest, rename, archive];
       if (bucket === "overnight")
         return [
           pin,
@@ -689,10 +765,10 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
             label: "Dismiss from Overnight",
             onPress: () => act(ws.setMetadata({ group: null, overnightDismissed: true })),
           },
+          ...nest,
           rename,
           archive,
         ];
-      const project = canonical(w.project.key);
       const targets: MenuItem[] = [
         ...(layout.groupsByProject[project] ?? []).map((group) => ({
           label: group.name,
@@ -701,9 +777,10 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         { label: "Ungrouped", onPress: () => moveTo(w.ref, `loose:${project}`) },
       ];
       // Pinned rows stay in Pinned whatever their group, so moving them would look like a no-op.
-      if (bucket === "pinned") return [pin, rename, archive];
-      return [pin, { label: "Move to", submenu: targets }, rename, archive];
+      if (bucket === "pinned") return [pin, ...nest, rename, archive];
+      return [pin, { label: "Move to", submenu: targets }, ...nest, rename, archive];
     },
+    childrenOf: (key) => lists.get(`child:${key}`) ?? [],
     groupMenu: (project, id) => [
       { label: "Rename group", onPress: () => setEditing({ kind: "group", id }) },
       { label: "New group", onPress: () => newGroup(project) },
@@ -839,7 +916,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
           savedAt: 0,
           hostLayout: shared,
           lists,
-          rows: new Map(rowGroups.map((group) => [group.key, JSON.parse(group.title ?? "") as CachedRow])),
+          rows: liveRows,
           projects: shownProjects.map((ref) => ({ ref, displayName: names.get(ref.key) ?? "" })),
           icons: { ...cachedIcons, ...icons },
         });

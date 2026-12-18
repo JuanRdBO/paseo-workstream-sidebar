@@ -5,8 +5,9 @@ const groups = z.record(z.string(), z.array(z.object({ id: z.string(), name: z.s
 const order = z.record(z.string(), z.array(z.string()));
 
 /**
- * Groups, row order, project order and combined projects (`projectAliases`: source project key →
- * the project whose header shows it), shared by every client of this host (Mac, iPhone, iPad).
+ * Groups, row order, project order, combined projects (`projectAliases`: source project key →
+ * the project whose header shows it) and nested workspaces (`workspaceParents`: child workspace
+ * key → parent workspace key), shared by every client of this host (Mac, iPhone, iPad).
  */
 export const hostLayoutSettings = defineSettings({
   id: "workstream-layout-host",
@@ -17,6 +18,7 @@ export const hostLayoutSettings = defineSettings({
     rowOrderByBucket: order.default({}),
     projectOrder: z.array(z.string()).default([]),
     projectAliases: z.record(z.string(), z.string()).default({}),
+    workspaceParents: z.record(z.string(), z.string()).default({}),
   }),
 });
 
@@ -48,6 +50,8 @@ const cachedRow = z.object({
   indicator: z.string(),
   overnightText: z.string().optional(),
   overnightActive: z.boolean().optional(),
+  /** Set on a child row, which the cache lists right after its parent. */
+  parentKey: z.string().optional(),
 });
 const cachedProject = z.object({
   key: z.string(),

@@ -13,7 +13,7 @@ import {
   toCachedRow,
   writeLocalCache,
 } from "./cache.ts";
-import { sidebarCacheSettings, type HostLayout, type SidebarCache } from "../shared/settings.ts";
+import { hostLayoutSettings, sidebarCacheSettings, type HostLayout, type SidebarCache } from "../shared/settings.ts";
 
 const HOST = "host-1";
 const workspace = (id: string, extra: Partial<PluginWorkspaceSnapshot> = {}) =>
@@ -43,6 +43,7 @@ function sample(icons: Record<string, { data: string; mimeType: string } | null>
     rowOrderByBucket: { "group:g1": [`${HOST}:b`, `${HOST}:a`] },
     projectOrder: [web.ref.key, app.ref.key],
     projectAliases: { "laptop:app": app.ref.key },
+    workspaceParents: {},
   };
   const ws = [
     workspace("pin", { title: "Pinned one", pinnedAt: "2026-12-09T00:00:00.000Z" }),
@@ -191,12 +192,56 @@ test("combined projects survive the cache; caches saved before combining load wi
   const old = parseCache({ ...cache, hostLayout: oldLayout });
   assert.deepEqual(old?.hostLayout.projectAliases, {});
   // An old cache and a fresh one with no aliases hold the same content, so loading never rewrites.
-  assert.equal(sameCachePayload(old, { ...cache, hostLayout: { ...oldLayout, projectAliases: {} } }), true);
+  assert.equal(sameCachePayload(old, { ...cache, hostLayout: { ...cache.hostLayout, projectAliases: {} } }), true);
+});
+
+test("child rows follow their parent in the cache and come back as child lists", () => {
+  const night = workspace("night", { status: "running", indicator: "running" });
+  const audit = workspace("audit", { title: "Holiday lab audit" });
+  const fix = workspace("fix", { title: "Fix" });
+  const app = project("app", "app");
+  const rows = new Map([night, audit, fix].map((w) => [w.ref.key, toCachedRow(w, 0)]));
+  const hostLayout: HostLayout = { ...EMPTY_HOST, workspaceParents: { [`${HOST}:fix`]: `${HOST}:c` } };
+  const cache = buildCache({
+    savedAt: 1,
+    hostLayout,
+    lists: new Map([
+      ["overnight", refs("night")],
+      [`child:${HOST}:night`, refs("audit")],
+      [`loose:${app.ref.key}`, refs("c")],
+      [`child:${HOST}:c`, refs("fix")],
+    ]),
+    rows: new Map([...rows, [`${HOST}:c`, toCachedRow(workspace("c"), 0)]]),
+    projects: [app],
+    icons: {},
+  });
+  assert.deepEqual(cache.overnight.map((r) => [r.id, r.parentKey]), [["night", undefined], ["audit", `${HOST}:night`]]);
+  assert.deepEqual(cache.projects[0]?.loose.map((r) => [r.id, r.parentKey]), [["c", undefined], ["fix", `${HOST}:c`]]);
+
+  const parsed = parseCache(JSON.parse(JSON.stringify(cache)));
+  assert.deepEqual(parsed?.hostLayout.workspaceParents, { [`${HOST}:fix`]: `${HOST}:c` });
+  const view = cacheView(parsed!);
+  // Children never paint at top level: only under their parent.
+  assert.deepEqual(view.lists.get("overnight")?.map((r) => r.id), ["night"]);
+  assert.deepEqual(view.lists.get(`child:${HOST}:night`)?.map((r) => r.id), ["audit"]);
+  assert.deepEqual(view.lists.get(`loose:${app.ref.key}`)?.map((r) => r.id), ["c"]);
+  assert.deepEqual(view.lists.get(`child:${HOST}:c`)?.map((r) => r.id), ["fix"]);
+  assert.equal(view.rows.get(`${HOST}:audit`)?.title, "Holiday lab audit");
+});
+
+test("caches and host layouts saved before nesting load with no children", () => {
+  const cache = sample();
+  const { workspaceParents: _parents, ...oldLayout } = cache.hostLayout;
+  const old = parseCache({ ...cache, hostLayout: oldLayout });
+  assert.deepEqual(old?.hostLayout.workspaceParents, {});
+  assert.equal(sameCachePayload(old, cache), true);
+  assert.equal([...cacheView(old!).lists.keys()].some((key) => key.startsWith("child:")), false);
+  assert.deepEqual(hostLayoutSettings.schema.parse({ projectOrder: ["a"] }).workspaceParents, {});
 });
 
 test("hydration: cold start, live before host settings, live ready, confirmed empty", () => {
   const cache: SidebarCache = sample();
-  const live: HostLayout = { groupsByProject: {}, rowOrderByBucket: { pinned: ["x"] }, projectOrder: [], projectAliases: {} };
+  const live: HostLayout = { groupsByProject: {}, rowOrderByBucket: { pinned: ["x"] }, projectOrder: [], projectAliases: {}, workspaceParents: {} };
   const base = {
     liveEmpty: true,
     hasProjects: false,

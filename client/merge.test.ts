@@ -9,6 +9,7 @@ const layout = (extra: Partial<HostLayout> = {}): HostLayout => ({
   rowOrderByBucket: {},
   projectOrder: [],
   projectAliases: {},
+  workspaceParents: {},
   ...extra,
 });
 
