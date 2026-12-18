@@ -6,6 +6,7 @@ import {
   EMPTY_HOST,
   buildCache,
   cacheView,
+  parseCache,
   readLocalCache,
   resolveHydration,
   sameCachePayload,
@@ -41,6 +42,7 @@ function sample(icons: Record<string, { data: string; mimeType: string } | null>
     groupsByProject: { [app.ref.key]: [{ id: "g1", name: "Bugs" }] },
     rowOrderByBucket: { "group:g1": [`${HOST}:b`, `${HOST}:a`] },
     projectOrder: [web.ref.key, app.ref.key],
+    projectAliases: { "laptop:app": app.ref.key },
   };
   const ws = [
     workspace("pin", { title: "Pinned one", pinnedAt: "2026-12-09T00:00:00.000Z" }),
@@ -181,9 +183,20 @@ test("sameCachePayload ignores savedAt only", () => {
   assert.equal(sameCachePayload(a, { ...a, pinned: [] }), false);
 });
 
+test("combined projects survive the cache; caches saved before combining load with none", () => {
+  const cache = sample();
+  assert.deepEqual(cache.hostLayout.projectAliases, { "laptop:app": `${HOST}:p:app` });
+  assert.deepEqual(parseCache(JSON.parse(JSON.stringify(cache)))?.hostLayout.projectAliases, { "laptop:app": `${HOST}:p:app` });
+  const { projectAliases: _aliases, ...oldLayout } = cache.hostLayout;
+  const old = parseCache({ ...cache, hostLayout: oldLayout });
+  assert.deepEqual(old?.hostLayout.projectAliases, {});
+  // An old cache and a fresh one with no aliases hold the same content, so loading never rewrites.
+  assert.equal(sameCachePayload(old, { ...cache, hostLayout: { ...oldLayout, projectAliases: {} } }), true);
+});
+
 test("hydration: cold start, live before host settings, live ready, confirmed empty", () => {
   const cache: SidebarCache = sample();
-  const live: HostLayout = { groupsByProject: {}, rowOrderByBucket: { pinned: ["x"] }, projectOrder: [] };
+  const live: HostLayout = { groupsByProject: {}, rowOrderByBucket: { pinned: ["x"] }, projectOrder: [], projectAliases: {} };
   const base = {
     liveEmpty: true,
     hasProjects: false,

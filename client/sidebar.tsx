@@ -56,6 +56,7 @@ import {
 import { useWeb } from "./web";
 import { archiveWorkspace, confirmArchive } from "./archive";
 import { canDropRow, insertAt, moveProject, rowDropEffect, sortByOrder } from "./order";
+import { mergedSourcesOf, mergeProjectInto, resolveProjectKey, unmergeProject } from "./merge";
 import {
   getHostRuntimeStore,
   isDark,
@@ -372,9 +373,15 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       const next = change({ ...h, collapsed: layout.collapsed });
       return next.groupsByProject === h.groupsByProject &&
         next.rowOrderByBucket === h.rowOrderByBucket &&
-        next.projectOrder === h.projectOrder
+        next.projectOrder === h.projectOrder &&
+        next.projectAliases === h.projectAliases
         ? h
-        : { groupsByProject: next.groupsByProject, rowOrderByBucket: next.rowOrderByBucket, projectOrder: next.projectOrder };
+        : {
+            groupsByProject: next.groupsByProject,
+            rowOrderByBucket: next.rowOrderByBucket,
+            projectOrder: next.projectOrder,
+            projectAliases: next.projectAliases,
+          };
     });
     device.update((d) => {
       const next = change({ ...shared, collapsed: d.collapsed });
@@ -430,6 +437,18 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     view.layout.platform !== "web",
   );
 
+  // Combined projects: a merged project's rows show under its target's header, unless the target
+  // is offline. Each top-level project lists its member refs, one per host.
+  const projectByKey = new Map(projectGroups.flatMap((group) => group.items.slice(0, 1).map((ref) => [ref.key, ref] as const)));
+  const names = new Map(projectGroups.map((group) => [group.key, group.title ?? ""]));
+  const liveProjectKeys = new Set(projectByKey.keys());
+  const canonical = (key: string) => resolveProjectKey(key, layout.projectAliases, liveProjectKeys);
+  const membersOf = (ref: ProjectRef) => [
+    ref,
+    ...mergedSourcesOf(ref.key, layout.projectAliases, liveProjectKeys).flatMap((key) => projectByKey.get(key) ?? []),
+  ];
+  const hostLabel = (hostId: string) => hosts.find((h) => h.serverId === hostId)?.label || hostId;
+
   const groupProject = new Map(
     Object.entries(layout.groupsByProject).flatMap(([project, groups]) =>
       groups.map((group) => [group.id, project] as const),
@@ -447,6 +466,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     where: visible,
     orderBy: (a, b) => recency(b) - recency(a),
     groupBy: (w) => {
+      const projectKey = canonical(w.project.key);
       const group = typeof w.metadata.workstreamGroup === "string" ? w.metadata.workstreamGroup : null;
       const overnight =
         w.metadata.overnightDismissed !== true &&
@@ -455,9 +475,9 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         ? "pinned"
         : overnight
           ? "overnight"
-          : group && groupProject.get(group) === w.project.key
+          : group && groupProject.get(group) === projectKey
             ? `group:${group}`
-            : `loose:${w.project.key}`;
+            : `loose:${projectKey}`;
       // "meta:night" lists pinned rows that would land in Overnight once unpinned.
       const extra = [...(group ? [`meta:${group}`] : []), ...(w.pinnedAt && overnight ? ["meta:night"] : [])];
       return extra.length ? [bucket, ...extra] : bucket;
@@ -477,8 +497,15 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
   );
   const lists: ReadonlyMap<string, readonly WorkspaceRef[]> = cached?.lists ?? liveLists;
   const projects = sortByOrder(
-    cached?.projects ?? projectGroups.flatMap((group) => group.items.slice(0, 1)),
+    cached?.projects ?? [...projectByKey.values()].filter((ref) => canonical(ref.key) === ref.key),
     layout.projectOrder,
+  );
+  // Same rule Project uses to hide itself, so only real sections get a divider above.
+  const shownProjects = projects.filter(
+    (ref) =>
+      (layout.groupsByProject[ref.key]?.length ?? 0) > 0 ||
+      (lists.get(`loose:${ref.key}`)?.length ?? 0) > 0 ||
+      (editing?.kind === "new" && editing.project === ref.key),
   );
 
   const act = (promise: Promise<unknown>) =>
@@ -620,7 +647,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
           rename,
           archive,
         ];
-      const project = w.project.key;
+      const project = canonical(w.project.key);
       const targets: MenuItem[] = [
         ...(layout.groupsByProject[project] ?? []).map((group) => ({
           label: group.name,
@@ -637,14 +664,56 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       { label: "New group", onPress: () => newGroup(project) },
       { label: "Delete group", danger: true, onPress: () => deleteGroup(project, id) },
     ],
-    projectMenu: (ref) => [
-      { label: "New group", onPress: () => newGroup(ref.key) },
-      { label: "New workspace", onPress: () => view.navigation.openProject(ref) },
-      {
-        label: layout.collapsed.includes(`project:${ref.key}`) ? "Expand project" : "Collapse project",
-        onPress: () => toggle(`project:${ref.key}`),
-      },
-    ],
+    projectMenu: (ref) => {
+      const members = membersOf(ref);
+      const others = shownProjects.filter((other) => other.key !== ref.key);
+      const nameOf = (other: ProjectRef) => names.get(other.key) ?? other.key;
+      const sameName = (other: ProjectRef) => others.some((o) => o !== other && nameOf(o) === nameOf(other));
+      return [
+        { label: "New group", onPress: () => newGroup(ref.key) },
+        members.length > 1
+          ? {
+              label: "New workspace",
+              submenu: members.map((m) => ({ label: hostLabel(m.hostId), onPress: () => view.navigation.openProject(m) })),
+            }
+          : { label: "New workspace", onPress: () => view.navigation.openProject(ref) },
+        ...(others.length
+          ? [
+              {
+                label: "Combine into…",
+                submenu: others.map((other) => ({
+                  label: sameName(other) ? `${nameOf(other)} (${hostLabel(other.hostId)})` : nameOf(other),
+                  onPress: () => update((l) => mergeProjectInto(l, ref.key, other.key)),
+                })),
+              },
+            ]
+          : []),
+        ...(members.length > 1
+          ? [
+              {
+                label: "Split out…",
+                submenu: members.slice(1).map((m) => ({
+                  label: `${nameOf(m)} (${hostLabel(m.hostId)})`,
+                  onPress: () => update((l) => unmergeProject(l, m.key)),
+                })),
+              },
+            ]
+          : []),
+        {
+          label: layout.collapsed.includes(`project:${ref.key}`) ? "Expand project" : "Collapse project",
+          onPress: () => toggle(`project:${ref.key}`),
+        },
+      ];
+    },
+    newWorkspace: (ref, at) => {
+      const members = membersOf(ref);
+      if (members.length === 1) return view.navigation.openProject(ref);
+      setMenu({
+        at,
+        items: members.map((m) => ({ label: `New on ${hostLabel(m.hostId)}`, onPress: () => view.navigation.openProject(m) })),
+      });
+    },
+    canonicalProject: canonical,
     rename: (w, title) => act(paseo.workspaces.ref(w.ref).setTitle(title)),
     requestArchive: (w) => requestArchive(w),
     renameGroup: (project, id, name) =>
@@ -718,16 +787,8 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
 
   const pinned = lists.get("pinned") ?? [];
   const overnight = lists.get("overnight") ?? [];
-  // Same rule Project uses to hide itself, so only real sections get a divider above.
-  const shownProjects = projects.filter(
-    (ref) =>
-      (layout.groupsByProject[ref.key]?.length ?? 0) > 0 ||
-      (lists.get(`loose:${ref.key}`)?.length ?? 0) > 0 ||
-      (editing?.kind === "new" && editing.project === ref.key),
-  );
 
   // What the cache should hold now: nothing to write while loading, null once confirmed empty.
-  const names = new Map(projectGroups.map((group) => [group.key, group.title ?? ""]));
   const next = !hydration.canWrite
     ? undefined
     : hydration.confirmedEmpty
@@ -875,7 +936,7 @@ function Project({
           <NewWorkspaceButton
             name={name}
             headerHovered={hovered}
-            onPress={() => view.navigation.openProject(projectRef)}
+            onPress={(at) => c.newWorkspace(projectRef, at)}
           />
         )}
       </View>
@@ -924,7 +985,8 @@ function NewWorkspaceButton({
 }: {
   name: string;
   headerHovered: boolean;
-  onPress(): void;
+  /** `at`: the click point on desktop; null on touch, where a menu opens as a bottom sheet. */
+  onPress(at: MenuState["at"]): void;
 }) {
   const c = useCtx();
   const { s, view } = c;
@@ -934,7 +996,10 @@ function NewWorkspaceButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`New workspace in ${name}`}
-      onPress={onPress}
+      onPress={(e) => {
+        const { pageX: x, pageY: y } = e.nativeEvent;
+        onPress(!touch && Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null);
+      }}
       {...hoverProps}
       style={({ pressed }) => [
         s.plus,

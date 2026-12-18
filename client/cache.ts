@@ -13,7 +13,7 @@ export const CACHE_KEY = "workstream-sidebar:cache:v1";
 const MAX_ICON_CHARS = 24_000;
 const MAX_ICONS = 16;
 const MAX_ROWS = 100;
-export const EMPTY_HOST: HostLayout = { groupsByProject: {}, rowOrderByBucket: {}, projectOrder: [] };
+export const EMPTY_HOST: HostLayout = { groupsByProject: {}, rowOrderByBucket: {}, projectOrder: [], projectAliases: {} };
 
 export type Icon = { data: string; mimeType: string };
 type RowSource = Pick<
@@ -102,6 +102,7 @@ export function buildCache(input: {
       groupsByProject: input.hostLayout.groupsByProject,
       rowOrderByBucket: input.hostLayout.rowOrderByBucket,
       projectOrder: input.hostLayout.projectOrder ?? [],
+      projectAliases: input.hostLayout.projectAliases ?? {},
     },
     pinned: rowsOf("pinned").map(plain),
     overnight: rowsOf("overnight"),

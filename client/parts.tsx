@@ -28,7 +28,7 @@ import { canDropRow } from "./order";
 import { menuShadow, useWeb } from "./web";
 
 /**
- * `project` is the workspace's own project for rows, and the owning project for groups. `night`
+ * `project` is the workspace's top-level project for rows (its target when combined), and the owning project for groups. `night`
  * marks a pinned row that would show in Overnight once unpinned (set by the sidebar).
  */
 export type Drag =
@@ -72,6 +72,10 @@ export interface SidebarCtx {
   rowMenu(w: PluginWorkspaceSnapshot, bucket: string): MenuItem[];
   groupMenu(project: string, id: string): MenuItem[];
   projectMenu(ref: ProjectRef): MenuItem[];
+  /** Opens "New workspace" for a project; a combined project first asks which host. */
+  newWorkspace(ref: ProjectRef, at: MenuState["at"]): void;
+  /** The top-level project a project's rows show under (itself unless combined into another). */
+  canonicalProject(projectKey: string): string;
   rename(w: PluginWorkspaceSnapshot, title: string): void;
   requestArchive(w: PluginWorkspaceSnapshot): void;
   renameGroup(project: string, id: string, name: string): void;
@@ -373,7 +377,7 @@ function RowBody({
     onContextMenu: w ? menu : undefined,
     onHover: setHovered,
     onDragStart: () => {
-      if (w) c.dragStart({ kind: "row", key, ref: w.ref, bucket, project: w.project.key });
+      if (w) c.dragStart({ kind: "row", key, ref: w.ref, bucket, project: c.canonicalProject(w.project.key) });
     },
     onDragOver: (y, top, height) => c.dragOver({ bucket, key, after: y > top + height / 2 }),
     onDrop: c.drop,

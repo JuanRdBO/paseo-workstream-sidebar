@@ -4,7 +4,10 @@ import { z } from "zod";
 const groups = z.record(z.string(), z.array(z.object({ id: z.string(), name: z.string() })));
 const order = z.record(z.string(), z.array(z.string()));
 
-/** Groups, row order and project order, shared by every client of this host (Mac, iPhone, iPad). */
+/**
+ * Groups, row order, project order and combined projects (`projectAliases`: source project key →
+ * the project whose header shows it), shared by every client of this host (Mac, iPhone, iPad).
+ */
 export const hostLayoutSettings = defineSettings({
   id: "workstream-layout-host",
   scope: "host",
@@ -13,6 +16,7 @@ export const hostLayoutSettings = defineSettings({
     groupsByProject: groups.default({}),
     rowOrderByBucket: order.default({}),
     projectOrder: z.array(z.string()).default([]),
+    projectAliases: z.record(z.string(), z.string()).default({}),
   }),
 });
 
