@@ -13,7 +13,7 @@ export const CACHE_KEY = "workstream-sidebar:cache:v1";
 const MAX_ICON_CHARS = 24_000;
 const MAX_ICONS = 16;
 const MAX_ROWS = 100;
-export const EMPTY_HOST: HostLayout = { groupsByProject: {}, rowOrderByBucket: {}, projectOrder: [] };
+export const EMPTY_HOST: HostLayout = { groupsByProject: {}, rowOrderByBucket: {}, projectOrder: [], projectAliases: {}, workspaceParents: {} };
 
 export type Icon = { data: string; mimeType: string };
 type RowSource = Pick<
@@ -73,11 +73,13 @@ export function toCachedRow(w: RowSource, agents: number): CachedRow {
 
 export const workspaceRef = (row: CachedRow): WorkspaceRef => ({ kind: "workspace", key: row.key, hostId: row.hostId, id: row.id });
 const projectRef = (p: CachedProject): ProjectRef => ({ kind: "project", key: p.key, hostId: p.hostId, id: p.id });
-const plain = ({ overnightText: _text, overnightActive: _active, ...row }: CachedRow): CachedRow => row;
+/** The row without its Overnight status, for buckets and child rows that show the plain time. */
+export const plain = ({ overnightText: _text, overnightActive: _active, ...row }: CachedRow): CachedRow => row;
 
 /**
  * Snapshot of what the sidebar shows now. `lists` holds the ordered refs per bucket ("pinned",
- * "overnight", "group:<id>", "loose:<projectKey>"); `rows` the compact rows by workspace key;
+ * "overnight", "group:<id>", "loose:<projectKey>") and each parent's children ("child:<key>"),
+ * which follow their parent with `parentKey` set; `rows` the compact rows by workspace key;
  * `projects` the shown projects in order. Lists, icons and icon sizes are capped.
  */
 export function buildCache(input: {
@@ -88,8 +90,16 @@ export function buildCache(input: {
   projects: readonly { ref: ProjectRef; displayName: string }[];
   icons: Readonly<Record<string, Icon | null | undefined>>;
 }): SidebarCache {
+  const rowOf = (key: string) => [input.rows.get(key)].filter((row) => row !== undefined);
   const rowsOf = (bucket: string) =>
-    (input.lists.get(bucket) ?? []).flatMap((item) => input.rows.get(item.key) ?? []).slice(0, MAX_ROWS);
+    (input.lists.get(bucket) ?? [])
+      .flatMap((item) =>
+        rowOf(item.key).flatMap((row) => [
+          row,
+          ...(input.lists.get(`child:${item.key}`) ?? []).flatMap((child) => rowOf(child.key).map((c) => ({ ...c, parentKey: item.key }))),
+        ]),
+      )
+      .slice(0, MAX_ROWS);
   const icons: Record<string, Icon> = {};
   for (const { ref } of input.projects) {
     const icon = input.icons[ref.key];
@@ -102,6 +112,8 @@ export function buildCache(input: {
       groupsByProject: input.hostLayout.groupsByProject,
       rowOrderByBucket: input.hostLayout.rowOrderByBucket,
       projectOrder: input.hostLayout.projectOrder ?? [],
+      projectAliases: input.hostLayout.projectAliases ?? {},
+      workspaceParents: input.hostLayout.workspaceParents ?? {},
     },
     pinned: rowsOf("pinned").map(plain),
     overnight: rowsOf("overnight"),
@@ -126,8 +138,12 @@ export function cacheView(cache: SidebarCache) {
   const lists = new Map<string, WorkspaceRef[]>();
   const rows = new Map<string, CachedRow>();
   const add = (bucket: string, items: CachedRow[]) => {
-    lists.set(bucket, items.map(workspaceRef));
-    for (const row of items) if (!rows.has(row.key)) rows.set(row.key, row);
+    lists.set(bucket, []);
+    for (const row of items) {
+      const list = row.parentKey === undefined ? bucket : `child:${row.parentKey}`;
+      lists.set(list, [...(lists.get(list) ?? []), workspaceRef(row)]);
+      if (!rows.has(row.key)) rows.set(row.key, row);
+    }
   };
   add("pinned", cache.pinned);
   add("overnight", cache.overnight);

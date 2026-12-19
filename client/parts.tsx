@@ -25,10 +25,11 @@ import type { CachedRow } from "../shared/settings";
 import { ago, overnightStatus, type Icon as CachedIcon } from "./cache";
 import { isDark, type RemoteHostBadge } from "./host-badge";
 import { canDropRow } from "./order";
+import { plural } from "./remove";
 import { menuShadow, useWeb } from "./web";
 
 /**
- * `project` is the workspace's own project for rows, and the owning project for groups. `night`
+ * `project` is the workspace's top-level project for rows (its target when combined), and the owning project for groups. `night`
  * marks a pinned row that would show in Overnight once unpinned (set by the sidebar).
  */
 export type Drag =
@@ -72,6 +73,10 @@ export interface SidebarCtx {
   rowMenu(w: PluginWorkspaceSnapshot, bucket: string): MenuItem[];
   groupMenu(project: string, id: string): MenuItem[];
   projectMenu(ref: ProjectRef): MenuItem[];
+  /** Child workspaces shown under a top-level row, newest first; empty when none. */
+  childrenOf(parentKey: string): readonly WorkspaceRef[];
+  /** The top-level project a project's rows show under (itself unless combined into another). */
+  canonicalProject(projectKey: string): string;
   rename(w: PluginWorkspaceSnapshot, title: string): void;
   requestArchive(w: PluginWorkspaceSnapshot): void;
   renameGroup(project: string, id: string, name: string): void;
@@ -101,8 +106,6 @@ export interface ArchiveRisk {
   unknown: boolean;
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
 export function archiveMessage(r: ArchiveRisk): string {
   if (r.unknown) return "Couldn't check for uncommitted or unmerged code.";
   const parts: string[] = [];
@@ -116,25 +119,29 @@ export function archiveMessage(r: ArchiveRisk): string {
 }
 
 /** Centered confirm. Escape (onRequestClose) and the backdrop cancel. */
-export function ConfirmArchive({
-  risk,
+export function Confirm({
+  title,
+  body,
+  note,
+  action,
   onCancel,
   onConfirm,
 }: {
-  risk: ArchiveRisk | null;
+  title: string;
+  body: string;
+  note?: string | null;
+  action: string;
   onCancel(): void;
   onConfirm(): void;
 }) {
   const { s } = useCtx();
-  if (!risk) return null;
-  const title = risk.w.title ?? risk.w.name;
   return (
     <Modal transparent visible animationType="none" onRequestClose={onCancel}>
-      <Pressable accessibilityLabel="Cancel archive" style={[s.backdrop, s.backdropCenter, s.dim]} onPress={onCancel}>
+      <Pressable accessibilityLabel="Cancel" style={[s.backdrop, s.backdropCenter, s.dim]} onPress={onCancel}>
         <Pressable accessibilityRole="alert" style={s.dialog}>
-          <Text style={s.dialogTitle}>{`Archive "${title}"?`}</Text>
-          <Text style={s.dialogBody}>{archiveMessage(risk)}</Text>
-          {risk.isWorktree ? <Text style={s.dialogNote}>Archiving a worktree deletes its local copy.</Text> : null}
+          <Text style={s.dialogTitle}>{title}</Text>
+          <Text style={s.dialogBody}>{body}</Text>
+          {note ? <Text style={s.dialogNote}>{note}</Text> : null}
           <View style={s.dialogButtons}>
             <Pressable accessibilityRole="button" onPress={onCancel} style={({ pressed }) => [s.button, s.buttonCancel, pressed && s.buttonPressed]}>
               <Text style={s.buttonCancelText}>Cancel</Text>
@@ -144,12 +151,34 @@ export function ConfirmArchive({
               onPress={onConfirm}
               style={({ pressed }) => [s.button, s.buttonDanger, pressed && s.buttonPressed]}
             >
-              <Text style={s.buttonDangerText}>Archive anyway</Text>
+              <Text style={s.buttonDangerText}>{action}</Text>
             </Pressable>
           </View>
         </Pressable>
       </Pressable>
     </Modal>
+  );
+}
+
+export function ConfirmArchive({
+  risk,
+  onCancel,
+  onConfirm,
+}: {
+  risk: ArchiveRisk | null;
+  onCancel(): void;
+  onConfirm(): void;
+}) {
+  if (!risk) return null;
+  return (
+    <Confirm
+      title={`Archive "${risk.w.title ?? risk.w.name}"?`}
+      body={archiveMessage(risk)}
+      note={risk.isWorktree ? "Archiving a worktree deletes its local copy." : null}
+      action="Archive anyway"
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+    />
   );
 }
 
@@ -340,8 +369,10 @@ interface RowProps {
   item: WorkspaceRef;
   bucket: string;
   agents: number;
-  /** Left padding: 24 inside a group, 16 elsewhere. */
+  /** Left padding: 24 inside a group, 16 elsewhere, 14 more for a child row. */
   indent: number;
+  /** A child row: its parent's key, and whether it is the parent's last child. */
+  child?: { parent: string; last: boolean };
 }
 
 /** A live row, or its cached copy before live data arrives (open only: no menu, drag or archive). */
@@ -358,6 +389,7 @@ function RowBody({
   bucket,
   agents,
   indent,
+  child,
 }: RowProps & { w: PluginWorkspaceSnapshot | null; cached: CachedRow | null }) {
   const c = useCtx();
   const { s, view } = c;
@@ -368,30 +400,33 @@ function RowBody({
   };
   const { hovered, setHovered } = useHover(c.drag !== null || c.menuOpen);
   // Hover, right-click and drag live on the outer row, so they cover the archive button too.
+  // Child rows don't drag; a drop on one lands after its parent's block.
   const ref = useWeb({
-    draggable: w !== null && !editing,
+    draggable: w !== null && !editing && !child,
     onContextMenu: w ? menu : undefined,
     onHover: setHovered,
     onDragStart: () => {
-      if (w) c.dragStart({ kind: "row", key, ref: w.ref, bucket, project: w.project.key });
+      if (w) c.dragStart({ kind: "row", key, ref: w.ref, bucket, project: c.canonicalProject(w.project.key) });
     },
-    onDragOver: (y, top, height) => c.dragOver({ bucket, key, after: y > top + height / 2 }),
+    onDragOver: (y, top, height) =>
+      c.dragOver(child ? { bucket, key: child.parent, after: true } : { bucket, key, after: y > top + height / 2 }),
     onDrop: c.drop,
     onDragEnd: c.dragEnd,
   });
   const hostBadge = c.hostBadges.get(w?.ref.hostId ?? item.hostId) ?? null;
   const badgeRef = useWeb({ title: hostBadge?.label });
   const selected = view.active.workspace?.key === key;
-  const line =
-    c.drag?.kind === "row" && c.over?.bucket === bucket && c.over.key === key
-      ? c.over.after
-      : null;
+  // A parent with children draws its "after" line below its last child instead.
+  const over =
+    c.drag?.kind === "row" && c.over?.bucket === bucket && c.over.key === (child?.parent ?? key) ? c.over.after : null;
+  const line = child ? (over && child.last ? true : null) : over && c.childrenOf(key).length ? null : over;
   const title = w ? (w.title ?? w.name) : (cached?.title ?? "");
   const indicator = w?.indicator ?? (cached?.indicator as WorkspaceIndicator);
   // Desktop hover swaps the time for an archive button; touch keeps the time.
   const archive = w !== null && view.layout.platform === "web" && hovered && !editing;
+  // A child shows Overnight status only when it is an Overnight supervisor itself.
   const night =
-    bucket !== "overnight"
+    bucket !== "overnight" || (child && w && w.metadata.group !== "overnight")
       ? null
       : w
         ? overnightStatus(w, agents)
@@ -411,6 +446,7 @@ function RowBody({
         onLongPress={view.layout.platform === "web" || !w ? undefined : () => menu(null)}
         style={[s.rowMain, { paddingLeft: indent }, archive && s.rowMainShort]}
       >
+        {child ? <View style={[s.branch, { left: indent - 8 }]} /> : null}
         {hostBadge ? (
           <View style={s.lead}>
             <Dot indicator={indicator} />
@@ -447,7 +483,7 @@ function RowBody({
         </Pressable>
       ) : null}
       {line === null ? null : (
-        <View style={[s.line, { left: indent }, line ? s.lineAfter : s.lineBefore]} />
+        <View style={[s.line, { left: child ? indent - 14 : indent }, line ? s.lineAfter : s.lineBefore]} />
       )}
     </View>
   );
@@ -503,15 +539,19 @@ export function Section({
   const groupLine = c.drag?.kind === "group" && overHere ? c.over?.after : undefined;
   const appendHere = c.drag?.kind === "row" && overHere;
   const collapsed = !!header && c.collapsed.has(bucket);
-  const rows = items.map((item) => (
-    <Row
-      key={item.key}
-      item={item}
-      bucket={bucket}
-      agents={agents?.get(`running:${item.key}`) ?? 0}
-      indent={indent}
-    />
-  ));
+  const rows = items.flatMap((item) => {
+    const children = c.childrenOf(item.key);
+    return [item, ...children].map((row, i) => (
+      <Row
+        key={row.key}
+        item={row}
+        bucket={bucket}
+        agents={agents?.get(`running:${row.key}`) ?? 0}
+        indent={i ? indent + 14 : indent}
+        child={i ? { parent: item.key, last: i === children.length } : undefined}
+      />
+    ));
+  });
   const title = renaming && groupId && project ? (
     <InlineInput value={header?.title ?? ""} onSave={(name) => c.renameGroup(project, groupId, name)} />
   ) : (
@@ -599,7 +639,9 @@ export function Menu({
   if (!menu) return null;
   const close = () => setMenu(null);
   const menuWidth = 200;
-  const menuHeight = Math.min(menu.items.length * s.menuItemHeight + 12, MENU_MAX_HEIGHT);
+  // Long submenus (say "Nest under…") scroll inside the window.
+  const maxHeight = Math.min(MENU_MAX_HEIGHT, height - 8);
+  const menuHeight = Math.min(menu.items.length * s.menuItemHeight + 12, maxHeight);
   const place = menu.at
     ? {
         position: "absolute" as const,
@@ -615,7 +657,7 @@ export function Menu({
         style={[s.backdrop, !menu.at && s.backdropCenter]}
         onPress={close}
       >
-        <Pressable style={[s.menu, place]}>
+        <Pressable style={[s.menu, place, { maxHeight }]}>
           <ScrollView
             bounces={false} alwaysBounceVertical={false} overScrollMode="never"
             showsVerticalScrollIndicator={view.layout.platform === "web"}
@@ -775,6 +817,19 @@ export function makeStyles(c: PluginSidebarViewProps["theme"]["colors"], touch =
     dotIdle: { opacity: 0.45 },
     // Status dot plus the remote host's icon, spaced evenly between the dot and title.
     lead: { flexDirection: "row", alignItems: "center", gap: touch ? 7 : 6, marginRight: -2 },
+    // Child rows: an L from under the parent's dot to the child's dot, ending at the row's middle.
+    branch: {
+      pointerEvents: "none",
+      position: "absolute",
+      top: "50%",
+      marginTop: -12,
+      width: 8,
+      height: 12,
+      borderLeftWidth: 1,
+      borderBottomWidth: 1,
+      borderBottomLeftRadius: 3,
+      borderColor: dark ? "rgba(255,255,255,0.16)" : c.border,
+    },
     timeLive: { color: runningColor, opacity: 1 },
     pinTilt: { transform: [{ rotate: "45deg" }] },
     dragging: { opacity: 0.4 },

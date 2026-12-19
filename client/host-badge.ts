@@ -64,10 +64,17 @@ const validGlyph = (icon: string | null | undefined) => {
 export const hostGlyph = (icon: string | null | undefined, detectedMachineKind?: string | null) =>
   validGlyph(icon) ?? validGlyph(detectedMachineKind) ?? "Server";
 
-/** Minimal view of Paseo's in-memory host runtime store (for Auto-detected machine kinds only). */
+/** Minimal view of Paseo's in-memory host runtime store (machine kinds and project removal). */
 export interface PaseoHostRuntimeStoreLike {
   getHosts?(): readonly { serverId?: unknown }[];
-  getClient?(serverId: string): { getLastServerInfoMessage?(): { machineKind?: unknown } | null } | null | undefined;
+  getClient?(serverId: string):
+    | {
+        getLastServerInfoMessage?(): { machineKind?: unknown } | null;
+        /** Rejects when the daemon refuses. */
+        removeProject?(projectId: string): Promise<{ removedWorkspaceIds?: string[] } | void>;
+      }
+    | null
+    | undefined;
   subscribeHostList?(listener: () => void): (() => void) | void;
   subscribeAll?(listener: () => void): (() => void) | void;
 }

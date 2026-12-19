@@ -26,6 +26,7 @@ import {
   cacheView,
   localStore,
   newerCache,
+  plain,
   readLocalCache,
   resolveHydration,
   sameCachePayload,
@@ -38,6 +39,7 @@ import {
   Section,
   Chevron,
   Collapsible,
+  Confirm,
   ConfirmArchive,
   Ctx,
   InlineInput,
@@ -56,6 +58,9 @@ import {
 import { useWeb } from "./web";
 import { archiveWorkspace, confirmArchive } from "./archive";
 import { canDropRow, insertAt, moveProject, rowDropEffect, sortByOrder } from "./order";
+import { mergedSourcesOf, mergeProjectInto, pruneRemovedProject, resolveProjectKey, unmergeProject } from "./merge";
+import { removeProjectMessage, removeProjectOnHost, type RemoveImpact } from "./remove";
+import { LINK_FIELDS, nestWorkspaceUnder, resolveWorkspaceParents, unnestWorkspace } from "./children";
 import {
   getHostRuntimeStore,
   isDark,
@@ -70,6 +75,7 @@ import {
 const SETTLE_MS = 2500;
 const SAVE_DELAY_MS = 1500;
 const isEmpty = (record: object | undefined) => !record || Object.keys(record).length === 0;
+const SCHEDULE_LABEL = "paseo.schedule-id";
 const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((item, i) => item === b[i]);
 
@@ -330,12 +336,48 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     orderBy: "displayName",
     groupBy: (p) => ({ key: p.ref.key, title: p.displayName }),
   });
+
+  // Child workspaces: each visible workspace's link metadata, and the schedule each agent runs for.
+  // Group keys and titles only change when a link does, so other updates don't recompute these.
+  const linkGroups = useWorkspaces({
+    where: visible,
+    groupBy: (w) => ({
+      key: w.ref.key,
+      title: JSON.stringify(Object.fromEntries(LINK_FIELDS.flatMap((field) => (field in w.metadata ? [[field, w.metadata[field]]] : [])))),
+    }),
+  });
+  const scheduleGroups = useAgents({
+    where: (agent) => typeof agent.labels[SCHEDULE_LABEL] === "string" && agent.labels[SCHEDULE_LABEL] !== "",
+    groupBy: (agent) => JSON.stringify([agent.workspace.key, agent.hostId, agent.labels[SCHEDULE_LABEL]]),
+  });
+  // Same source as `layout` below: the cached host layout stands in until host settings load.
+  const manualParents = (host.values ?? cache?.hostLayout)?.workspaceParents;
+  const parentByChild = useMemo(() => {
+    const workspaces = linkGroups.flatMap((group) =>
+      group.items.slice(0, 1).map((ref) => ({ ...ref, metadata: JSON.parse(group.title ?? "{}") as Record<string, unknown> })),
+    );
+    const scheduleAgents = scheduleGroups.map((group) => {
+      const [workspaceKey, hostId, scheduleId] = JSON.parse(group.key) as [string, string, string];
+      return { workspaceKey, hostId, scheduleId };
+    });
+    return resolveWorkspaceParents({ workspaces, scheduleAgents, manualParents: manualParents ?? {} });
+  }, [linkGroups, scheduleGroups, manualParents]);
+
   // One compact row per visible workspace, carried in the group title: the public hooks return
-  // refs only, and this keeps the snapshot read inside Paseo's own projection.
+  // refs only, and this keeps the snapshot read inside Paseo's own projection. Child rows show
+  // Overnight status only when they are Overnight supervisors themselves.
   const rowGroups = useWorkspaces({
     where: visible,
-    groupBy: (w) => ({ key: w.ref.key, title: JSON.stringify(toCachedRow(w, agentCounts.get(`running:${w.ref.key}`) ?? 0)) }),
+    groupBy: (w) => {
+      const row = toCachedRow(w, agentCounts.get(`running:${w.ref.key}`) ?? 0);
+      const child = parentByChild.has(w.ref.key) && w.metadata.group !== "overnight";
+      return { key: w.ref.key, title: JSON.stringify(child ? plain(row) : row) };
+    },
   });
+  const liveRows = useMemo(
+    () => new Map(rowGroups.map((group) => [group.key, JSON.parse(group.title ?? "") as CachedRow])),
+    [rowGroups],
+  );
 
   // Cold start: before live workspaces arrive, the cache stands in. Empty for real only while a host
   // is online: once live data was seen and went away (last workspace archived), or host settings
@@ -372,9 +414,17 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       const next = change({ ...h, collapsed: layout.collapsed });
       return next.groupsByProject === h.groupsByProject &&
         next.rowOrderByBucket === h.rowOrderByBucket &&
-        next.projectOrder === h.projectOrder
+        next.projectOrder === h.projectOrder &&
+        next.projectAliases === h.projectAliases &&
+        next.workspaceParents === h.workspaceParents
         ? h
-        : { groupsByProject: next.groupsByProject, rowOrderByBucket: next.rowOrderByBucket, projectOrder: next.projectOrder };
+        : {
+            groupsByProject: next.groupsByProject,
+            rowOrderByBucket: next.rowOrderByBucket,
+            projectOrder: next.projectOrder,
+            projectAliases: next.projectAliases,
+            workspaceParents: next.workspaceParents,
+          };
     });
     device.update((d) => {
       const next = change({ ...shared, collapsed: d.collapsed });
@@ -430,6 +480,18 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     view.layout.platform !== "web",
   );
 
+  // Combined projects: a merged project's rows show under its target's header, unless the target
+  // is offline. Each top-level project lists its member refs, one per host.
+  const projectByKey = new Map(projectGroups.flatMap((group) => group.items.slice(0, 1).map((ref) => [ref.key, ref] as const)));
+  const names = new Map(projectGroups.map((group) => [group.key, group.title ?? ""]));
+  const liveProjectKeys = new Set(projectByKey.keys());
+  const canonical = (key: string) => resolveProjectKey(key, layout.projectAliases, liveProjectKeys);
+  const membersOf = (ref: ProjectRef) => [
+    ref,
+    ...mergedSourcesOf(ref.key, layout.projectAliases, liveProjectKeys).flatMap((key) => projectByKey.get(key) ?? []),
+  ];
+  const hostLabel = (hostId: string) => hosts.find((h) => h.serverId === hostId)?.label || hostId;
+
   const groupProject = new Map(
     Object.entries(layout.groupsByProject).flatMap(([project, groups]) =>
       groups.map((group) => [group.id, project] as const),
@@ -443,21 +505,26 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         : null;
 
   // Each workspace lands in one bucket; "meta:<groupId>" also lists every holder of a group id.
+  // A child lands in "child:<parentKey>" instead, newest first, and renders under its parent.
   const buckets = useWorkspaces({
     where: visible,
     orderBy: (a, b) => recency(b) - recency(a),
     groupBy: (w) => {
+      const projectKey = canonical(w.project.key);
       const group = typeof w.metadata.workstreamGroup === "string" ? w.metadata.workstreamGroup : null;
       const overnight =
         w.metadata.overnightDismissed !== true &&
         (w.metadata.group === "overnight" || agentCounts.has(w.ref.key));
-      const bucket = w.pinnedAt
-        ? "pinned"
-        : overnight
-          ? "overnight"
-          : group && groupProject.get(group) === w.project.key
-            ? `group:${group}`
-            : `loose:${w.project.key}`;
+      const parent = parentByChild.get(w.ref.key);
+      const bucket = parent
+        ? `child:${parent}`
+        : w.pinnedAt
+          ? "pinned"
+          : overnight
+            ? "overnight"
+            : group && groupProject.get(group) === projectKey
+              ? `group:${group}`
+              : `loose:${projectKey}`;
       // "meta:night" lists pinned rows that would land in Overnight once unpinned.
       const extra = [...(group ? [`meta:${group}`] : []), ...(w.pinnedAt && overnight ? ["meta:night"] : [])];
       return extra.length ? [bucket, ...extra] : bucket;
@@ -477,8 +544,15 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
   );
   const lists: ReadonlyMap<string, readonly WorkspaceRef[]> = cached?.lists ?? liveLists;
   const projects = sortByOrder(
-    cached?.projects ?? projectGroups.flatMap((group) => group.items.slice(0, 1)),
+    cached?.projects ?? [...projectByKey.values()].filter((ref) => canonical(ref.key) === ref.key),
     layout.projectOrder,
+  );
+  // Same rule Project uses to hide itself, so only real sections get a divider above.
+  const shownProjects = projects.filter(
+    (ref) =>
+      (layout.groupsByProject[ref.key]?.length ?? 0) > 0 ||
+      (lists.get(`loose:${ref.key}`)?.length ?? 0) > 0 ||
+      (editing?.kind === "new" && editing.project === ref.key),
   );
 
   const act = (promise: Promise<unknown>) =>
@@ -519,6 +593,49 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
     busy.current.add(w.ref.key);
     void confirmArchive(() => setConfirm(null), () => paseo.workspaces.ref(w.ref).archive(), toast).finally(() =>
       busy.current.delete(w.ref.key),
+    );
+  };
+  // Removing a project archives every active workspace in it (Pinned and Overnight ones too) and
+  // their agents. useAgents leaves out archived agents, as Paseo's count does; "running:<workspace>"
+  // counts the running ones.
+  const projectWorkspaces = useWorkspaces({ where: (w) => !w.archivingAt, groupBy: (w) => w.project.key });
+  const workspaceAgents = useAgents({
+    groupBy: (agent) =>
+      agent.status === "running" ? [agent.workspace.key, `running:${agent.workspace.key}`] : agent.workspace.key,
+  });
+  const [removal, setRemoval] = useState<({ ref: ProjectRef; title: string } & RemoveImpact) | null>(null);
+  const removalTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(removalTimer.current), []);
+  // The remove call can take seconds; prune with the layout current when it ends.
+  const latestUpdate = useRef(update);
+  latestUpdate.current = update;
+  const requestRemoveProject = (ref: ProjectRef, label: string) => {
+    const workspaces = projectWorkspaces.find((group) => group.key === ref.key)?.items ?? [];
+    const agentCounts = new Map(workspaceAgents.map((group) => [group.key, group.items.length]));
+    const agents = (prefix: string) => workspaces.reduce((n, w) => n + (agentCounts.get(`${prefix}${w.key}`) ?? 0), 0);
+    const next = {
+      ref,
+      title: `Remove "${label}"?`,
+      workspaceCount: workspaces.length,
+      activeAgentCount: agents(""),
+      runningAgentCount: agents("running:"),
+    };
+    clearTimeout(removalTimer.current);
+    // iOS drops a Modal opened while the menu's Modal is still closing, so touch waits a moment.
+    if (touch) removalTimer.current = setTimeout(() => setRemoval(next), 50);
+    else setRemoval(next);
+  };
+  // Close first, like archive; the busy key stops a second removal of the same project.
+  const confirmRemoveProject = () => {
+    const ref = removal?.ref;
+    setRemoval(null);
+    const key = `remove:${ref?.key}`;
+    if (!ref || busy.current.has(key)) return;
+    busy.current.add(key);
+    act(
+      removeProjectOnHost(ref.hostId, ref.id)
+        .then(() => latestUpdate.current((l) => pruneRemovedProject(l, ref.key)))
+        .finally(() => busy.current.delete(key)),
     );
   };
   const setGroup = (ref: WorkspaceRef, bucket: string) =>
@@ -606,10 +723,41 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
       if (!cached) setMenu({ at, items });
     },
     rowMenu: (w, bucket) => {
+      const key = w.ref.key;
       const ws = paseo.workspaces.ref(w.ref);
       const pin = { label: w.pinnedAt ? "Unpin" : "Pin", onPress: () => act(ws.setPinned(!w.pinnedAt)) };
-      const rename = { label: "Rename", onPress: () => setEditing({ kind: "row", key: w.ref.key }) };
+      const rename = { label: "Rename", onPress: () => setEditing({ kind: "row", key }) };
       const archive = { label: "Archive", danger: true, onPress: () => requestArchive(w) };
+      const project = canonical(w.project.key);
+      // Top-level rows in sidebar order, Pinned, Overnight and this project's first.
+      const parent = parentByChild.get(key);
+      const near = (b: string) => b === "pinned" || b === "overnight" || projectOf(b) === project;
+      const shownBuckets = [
+        "pinned",
+        "overnight",
+        ...projects.flatMap((ref) => [...(layout.groupsByProject[ref.key] ?? []).map((g) => `group:${g.id}`), `loose:${ref.key}`]),
+      ];
+      const parents = [...shownBuckets.filter(near), ...shownBuckets.filter((b) => !near(b))]
+        .flatMap((b) => lists.get(b) ?? [])
+        .filter((ref) => ref.key !== key && ref.key !== parent);
+      const titleOf = (ref: WorkspaceRef) => liveRows.get(ref.key)?.title ?? ref.key;
+      const nest: MenuItem[] = parents.length
+        ? [
+            {
+              label: "Nest under…",
+              submenu: parents.map((ref) => ({
+                label: parents.some((o) => o !== ref && titleOf(o) === titleOf(ref))
+                  ? `${titleOf(ref)} (${hostLabel(ref.hostId)})`
+                  : titleOf(ref),
+                onPress: () => update((l) => nestWorkspaceUnder(l, key, ref.key)),
+              })),
+            },
+          ]
+        : [];
+      if (Object.hasOwn(layout.workspaceParents, key))
+        nest.unshift({ label: "Unnest", onPress: () => update((l) => unnestWorkspace(l, key)) });
+      // Child rows stay under their parent, so pinning or moving them would look like a no-op.
+      if (parent) return [...nest, rename, archive];
       if (bucket === "overnight")
         return [
           pin,
@@ -617,10 +765,10 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
             label: "Dismiss from Overnight",
             onPress: () => act(ws.setMetadata({ group: null, overnightDismissed: true })),
           },
+          ...nest,
           rename,
           archive,
         ];
-      const project = w.project.key;
       const targets: MenuItem[] = [
         ...(layout.groupsByProject[project] ?? []).map((group) => ({
           label: group.name,
@@ -629,22 +777,62 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         { label: "Ungrouped", onPress: () => moveTo(w.ref, `loose:${project}`) },
       ];
       // Pinned rows stay in Pinned whatever their group, so moving them would look like a no-op.
-      if (bucket === "pinned") return [pin, rename, archive];
-      return [pin, { label: "Move to", submenu: targets }, rename, archive];
+      if (bucket === "pinned") return [pin, ...nest, rename, archive];
+      return [pin, { label: "Move to", submenu: targets }, ...nest, rename, archive];
     },
+    childrenOf: (key) => lists.get(`child:${key}`) ?? [],
     groupMenu: (project, id) => [
       { label: "Rename group", onPress: () => setEditing({ kind: "group", id }) },
       { label: "New group", onPress: () => newGroup(project) },
       { label: "Delete group", danger: true, onPress: () => deleteGroup(project, id) },
     ],
-    projectMenu: (ref) => [
-      { label: "New group", onPress: () => newGroup(ref.key) },
-      { label: "New workspace", onPress: () => view.navigation.openProject(ref) },
-      {
-        label: layout.collapsed.includes(`project:${ref.key}`) ? "Expand project" : "Collapse project",
-        onPress: () => toggle(`project:${ref.key}`),
-      },
-    ],
+    projectMenu: (ref) => {
+      const members = membersOf(ref);
+      const others = shownProjects.filter((other) => other.key !== ref.key);
+      const nameOf = (other: ProjectRef) => names.get(other.key) ?? other.key;
+      const sameName = (other: ProjectRef) => others.some((o) => o !== other && nameOf(o) === nameOf(other));
+      return [
+        { label: "New group", onPress: () => newGroup(ref.key) },
+        { label: "New workspace", onPress: () => view.navigation.openProject(ref) },
+        ...(others.length
+          ? [
+              {
+                label: "Combine into…",
+                submenu: others.map((other) => ({
+                  label: sameName(other) ? `${nameOf(other)} (${hostLabel(other.hostId)})` : nameOf(other),
+                  onPress: () => update((l) => mergeProjectInto(l, ref.key, other.key)),
+                })),
+              },
+            ]
+          : []),
+        ...(members.length > 1
+          ? [
+              {
+                label: "Split out…",
+                submenu: members.slice(1).map((m) => ({
+                  label: `${nameOf(m)} (${hostLabel(m.hostId)})`,
+                  onPress: () => update((l) => unmergeProject(l, m.key)),
+                })),
+              },
+            ]
+          : []),
+        {
+          label: layout.collapsed.includes(`project:${ref.key}`) ? "Expand project" : "Collapse project",
+          onPress: () => toggle(`project:${ref.key}`),
+        },
+        members.length > 1
+          ? {
+              label: "Remove project…",
+              danger: true,
+              submenu: members.map((m) => {
+                const label = `${nameOf(m)} (${hostLabel(m.hostId)})`;
+                return { label, danger: true, onPress: () => requestRemoveProject(m, label) };
+              }),
+            }
+          : { label: "Remove project", danger: true, onPress: () => requestRemoveProject(ref, nameOf(ref)) },
+      ];
+    },
+    canonicalProject: canonical,
     rename: (w, title) => act(paseo.workspaces.ref(w.ref).setTitle(title)),
     requestArchive: (w) => requestArchive(w),
     renameGroup: (project, id, name) =>
@@ -718,16 +906,8 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
 
   const pinned = lists.get("pinned") ?? [];
   const overnight = lists.get("overnight") ?? [];
-  // Same rule Project uses to hide itself, so only real sections get a divider above.
-  const shownProjects = projects.filter(
-    (ref) =>
-      (layout.groupsByProject[ref.key]?.length ?? 0) > 0 ||
-      (lists.get(`loose:${ref.key}`)?.length ?? 0) > 0 ||
-      (editing?.kind === "new" && editing.project === ref.key),
-  );
 
   // What the cache should hold now: nothing to write while loading, null once confirmed empty.
-  const names = new Map(projectGroups.map((group) => [group.key, group.title ?? ""]));
   const next = !hydration.canWrite
     ? undefined
     : hydration.confirmedEmpty
@@ -736,7 +916,7 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
           savedAt: 0,
           hostLayout: shared,
           lists,
-          rows: new Map(rowGroups.map((group) => [group.key, JSON.parse(group.title ?? "") as CachedRow])),
+          rows: liveRows,
           projects: shownProjects.map((ref) => ({ ref, displayName: names.get(ref.key) ?? "" })),
           icons: { ...cachedIcons, ...icons },
         });
@@ -811,6 +991,15 @@ export function WorkstreamSidebar(view: PluginSidebarViewProps) {
         onCancel={() => setConfirm(null)}
         onConfirm={confirmRisky}
       />
+      {removal ? (
+        <Confirm
+          title={removal.title}
+          body={removeProjectMessage(removal)}
+          action="Remove project"
+          onCancel={() => setRemoval(null)}
+          onConfirm={confirmRemoveProject}
+        />
+      ) : null}
     </Ctx.Provider>
   );
 }
